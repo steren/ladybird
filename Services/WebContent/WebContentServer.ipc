@@ -239,6 +239,7 @@ endpoint WebContentServer routed by Web::PageId page_id
 
     take_document_screenshot(Web::PageId page_id) =|
     take_dom_node_screenshot(Web::PageId page_id, Web::UniqueNodeID node_id) =|
+    take_svg_screenshot(Web::PageId page_id, bool full_page, Optional<Gfx::IntRect> region) =|
 
     request_internal_page_info(Web::PageId page_id, WebView::PageInfoType type) =|
     describe_owners_of_visual_context_nodes(Web::PageId page_id, Vector<u32> spatial_node_indices, Vector<u32> effect_node_indices) =|

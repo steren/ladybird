@@ -9,6 +9,7 @@
 #include <AK/Atomic.h>
 #include <AK/Math.h>
 #include <AK/NumericLimits.h>
+#include <AK/StringBuilder.h>
 #include <AK/TypeCasts.h>
 #include <AK/Utf16String.h>
 #include <LibGfx/Font/Font.h>
@@ -267,6 +268,72 @@ bool Font::is_emoji_font() const
     }
 
     return m_is_emoji_font.load(AK::MemoryOrder::memory_order_relaxed) == TriState::True;
+}
+
+bool Font::append_glyph_svg_path(u32 glyph_id, float scale, StringBuilder& builder) const
+{
+    if (is_invisible() || !m_harfbuzz_font || is_emoji_font())
+        return false;
+
+    struct DrawContext {
+        StringBuilder& builder;
+        float factor { 1.0f };
+        bool has_segments { false };
+    };
+
+    static hb_draw_funcs_t* draw_funcs = [] {
+        auto* funcs = hb_draw_funcs_create();
+        hb_draw_funcs_set_move_to_func(
+            funcs,
+            [](hb_draw_funcs_t*, void* draw_data, hb_draw_state_t*, float to_x, float to_y, void*) {
+                auto& ctx = *static_cast<DrawContext*>(draw_data);
+                ctx.has_segments = true;
+                ctx.builder.appendff("M{:.2f} {:.2f}", to_x * ctx.factor, -to_y * ctx.factor);
+            },
+            nullptr, nullptr);
+        hb_draw_funcs_set_line_to_func(
+            funcs,
+            [](hb_draw_funcs_t*, void* draw_data, hb_draw_state_t*, float to_x, float to_y, void*) {
+                auto& ctx = *static_cast<DrawContext*>(draw_data);
+                ctx.has_segments = true;
+                ctx.builder.appendff("L{:.2f} {:.2f}", to_x * ctx.factor, -to_y * ctx.factor);
+            },
+            nullptr, nullptr);
+        hb_draw_funcs_set_quadratic_to_func(
+            funcs,
+            [](hb_draw_funcs_t*, void* draw_data, hb_draw_state_t*, float control_x, float control_y, float to_x, float to_y, void*) {
+                auto& ctx = *static_cast<DrawContext*>(draw_data);
+                ctx.has_segments = true;
+                ctx.builder.appendff("Q{:.2f} {:.2f} {:.2f} {:.2f}",
+                    control_x * ctx.factor, -control_y * ctx.factor,
+                    to_x * ctx.factor, -to_y * ctx.factor);
+            },
+            nullptr, nullptr);
+        hb_draw_funcs_set_cubic_to_func(
+            funcs,
+            [](hb_draw_funcs_t*, void* draw_data, hb_draw_state_t*, float control1_x, float control1_y, float control2_x, float control2_y, float to_x, float to_y, void*) {
+                auto& ctx = *static_cast<DrawContext*>(draw_data);
+                ctx.has_segments = true;
+                ctx.builder.appendff("C{:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f}",
+                    control1_x * ctx.factor, -control1_y * ctx.factor,
+                    control2_x * ctx.factor, -control2_y * ctx.factor,
+                    to_x * ctx.factor, -to_y * ctx.factor);
+            },
+            nullptr, nullptr);
+        hb_draw_funcs_set_close_path_func(
+            funcs,
+            [](hb_draw_funcs_t*, void* draw_data, hb_draw_state_t*, void*) {
+                auto& ctx = *static_cast<DrawContext*>(draw_data);
+                ctx.builder.append('Z');
+            },
+            nullptr, nullptr);
+        hb_draw_funcs_make_immutable(funcs);
+        return funcs;
+    }();
+
+    DrawContext context { builder, scale / text_shaping_resolution, false };
+    hb_font_draw_glyph(m_harfbuzz_font, glyph_id, draw_funcs, &context);
+    return context.has_segments;
 }
 
 }

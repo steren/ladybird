@@ -9,6 +9,7 @@
 #include <LibCore/GeolocationProvider.h>
 #include <LibGfx/Color.h>
 #include <LibGfx/Point.h>
+#include <LibGfx/Rect.h>
 #include <LibGfx/ShareableBitmap.h>
 #include <LibGfx/Size.h>
 #include <LibURL/Origin.h>
@@ -314,6 +315,7 @@ endpoint HubServer
     view_commit_text_from_input_method(u64 view_id, Utf16String text, i32 replacement_start, i32 replacement_length) =|
     view_toggle_page_mute_state(u64 view_id) =|
     view_take_and_save_screenshot(u64 view_id, WebView::ViewImplementation::ScreenshotType screenshot_type) =|
+    view_take_and_save_svg_screenshot(u64 view_id, WebView::ViewImplementation::ScreenshotType screenshot_type, Optional<Gfx::IntRect> region) =|
     view_request_close(u64 view_id) =|
     view_exit_fullscreen(u64 view_id) =|
     view_deny_fullscreen_window(u64 view_id) =|

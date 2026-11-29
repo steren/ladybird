@@ -329,6 +329,7 @@ private:
 
     virtual void take_document_screenshot(Web::PageId page_id) override;
     virtual void take_dom_node_screenshot(Web::PageId page_id, Web::UniqueNodeID node_id) override;
+    virtual void take_svg_screenshot(Web::PageId page_id, bool full_page, Optional<Gfx::IntRect> region) override;
 
     virtual void request_internal_page_info(Web::PageId page_id, WebView::PageInfoType) override;
     virtual void describe_owners_of_visual_context_nodes(Web::PageId page_id, Vector<u32> spatial_node_indices, Vector<u32> effect_node_indices) override;

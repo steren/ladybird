@@ -19,6 +19,7 @@
 #include <AK/Variant.h>
 #include <LibAudio/Forward.h>
 #include <LibCompositing/Types.h>
+#include <LibCore/AnonymousBuffer.h>
 #include <LibCore/Forward.h>
 #include <LibGC/Root.h>
 #include <LibGC/Weak.h>
@@ -209,6 +210,7 @@ public:
     void navigable_document_destroyed(Badge<DOM::Document>, HTML::LocalNavigable&);
 
     void queue_screenshot_task(Optional<UniqueNodeID> node_id);
+    void queue_svg_screenshot_task(bool full_page, Optional<Gfx::IntRect> region);
     void process_screenshot_requests();
 
     CSSPixelPoint device_to_css_point(DevicePixelPoint) const;
@@ -627,6 +629,9 @@ private:
 
     struct ScreenshotTask {
         Optional<UniqueNodeID> node_id;
+        bool is_svg { false };
+        bool svg_full_page { false };
+        Optional<Gfx::IntRect> svg_region;
     };
     Queue<ScreenshotTask> m_screenshot_tasks;
 
@@ -1123,6 +1128,7 @@ public:
     virtual void page_did_change_accessibility_tree() { }
 
     virtual void page_did_take_screenshot(Gfx::ShareableBitmap const&) { }
+    virtual void page_did_take_svg_screenshot(Optional<Core::AnonymousBuffer> const&) { }
 
     virtual void received_message_from_web_ui([[maybe_unused]] Utf16String const& name, [[maybe_unused]] JS::Value data) { }
 

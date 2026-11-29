@@ -9,6 +9,7 @@ set(SOURCES
     CompositorState.cpp
     ContextRasterTargets.cpp
     DisplayListPlayerSkia.cpp
+    DisplayListPlayerSVG.cpp
     DisplayListRasterCache.cpp
     DrawnResources.cpp
     FontSkia.cpp

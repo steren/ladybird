@@ -16,6 +16,7 @@
 #include <Compositor/CanvasSurfaceRegistry.h>
 #include <Compositor/CompositorCore.h>
 #include <Compositor/ContextRasterTargets.h>
+#include <Compositor/DisplayListPlayerSVG.h>
 #include <Compositor/DisplayListPlayerSkia.h>
 #include <Compositor/SkiaBackendContext.h>
 #include <Compositor/VSyncScheduler.h>
@@ -61,6 +62,10 @@ public:
     virtual void video_sink_frame_freshness_changed(Media::VideoSinkHandle, bool) { }
     virtual void tell_video_sink_is_up_to_date(u64 token) = 0;
     virtual void tell_screenshot_result(Compositing::ScreenshotRequestId, bool painted) = 0;
+    virtual void tell_svg_screenshot_result(Compositing::ScreenshotRequestId request_id, Optional<Core::AnonymousBuffer>)
+    {
+        tell_screenshot_result(request_id, false);
+    }
     virtual void request_animated_image_frames(AnimatedImage::FrameRequest const&) { }
     virtual void placeholder_canvas_committed(Compositing::CanvasId, Gfx::IntSize, bool origin_clean) = 0;
     // The owner of this client's canvases, which are the only ones its contexts may draw.
@@ -138,6 +143,7 @@ public:
     void set_context_visibility(Web::CompositorContextId, Compositing::ContextVisibility);
     // Paints once the video sinks that the screenshot draws have frames following their clocks, and tells the client.
     void request_screenshot(CompositorStateWebContentClient&, Web::CompositorContextId, Compositing::ScreenshotRequestId, Gfx::ShareableBitmap);
+    void request_svg_screenshot(CompositorStateWebContentClient&, Web::CompositorContextId, Compositing::ScreenshotRequestId, Gfx::IntRect capture_rect, double device_pixel_ratio);
     // Has each process that owns a descendant of the context in another process paint it, along with whatever lies below
     // it, and tells the requester once every one of them has handed over its frames, or gone away.
     void prepare_remote_descendants_for_screenshot(CompositorStateWebContentClient& requester, Web::CompositorContextId, u64 request_id);
@@ -197,6 +203,10 @@ private:
     static RustFFI::GpuBackend gpu_backend(RefPtr<Gfx::SkiaBackendContext> const&);
     Compositing::RustFFI::FfiRasterPainter begin_painting(Web::CompositorContextId, Gfx::PaintingSurface&, RustFFI::PaintingResources, bool allows_lcd_text);
     void end_painting();
+    Compositing::RustFFI::FfiRasterPainter begin_svg_painting(Web::CompositorContextId);
+    void end_svg_painting();
+    void begin_svg_nested_context(Gfx::FloatRect destination_rect, Gfx::FloatRect content_rect);
+    void end_svg_nested_context();
     bool create_store(Web::CompositorContextId, RustFFI::StoreKind, Gfx::IntSize, RustFFI::FfiNewStore&);
     void publish_stores(PresentationId, Web::CompositorContextId, bool added, ReadonlySpan<i32> bitmap_ids, ReadonlySpan<void*> images);
     void retire_published_stores(PresentationId, Web::CompositorContextId, ReadonlySpan<i32> bitmap_ids);
@@ -282,6 +292,7 @@ private:
     // A context nested in another is painted while the frame of the other is, by a player of its own.
     Vector<NonnullOwnPtr<DisplayListPlayerSkia>> m_display_list_players;
     size_t m_painting_depth { 0 };
+    DisplayListPlayerSVG* m_active_svg_player { nullptr };
     HashMap<Optional<u64>, OwnPtr<VSyncScheduler>> m_vsync_schedulers_by_display;
     double m_maximum_display_refresh_rate { 60.0 };
     HashTable<u64> m_gpu_work_in_flight;
@@ -317,6 +328,9 @@ private:
         Web::CompositorContextId context_id;
         Compositing::ScreenshotRequestId request_id;
         Gfx::ShareableBitmap target_bitmap;
+        bool is_svg { false };
+        Gfx::IntRect svg_capture_rect {};
+        double svg_device_pixel_ratio { 1.0 };
         Vector<ScreenshotSink> sinks;
         RefPtr<Core::Timer> deadline;
     };

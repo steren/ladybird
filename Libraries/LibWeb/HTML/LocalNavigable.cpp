@@ -7535,6 +7535,48 @@ void LocalNavigable::render_screenshot_of_painted_subtree(NonnullRefPtr<Gfx::Bit
     compositor_context().request_screenshot(move(target), move(callback));
 }
 
+void LocalNavigable::render_svg_screenshot(Gfx::IntRect capture_rect, double device_pixel_ratio, PaintConfig paint_config, Function<void(Optional<Core::AnonymousBuffer>)>&& callback)
+{
+    if (!has_compositor_context()) {
+        callback({});
+        return;
+    }
+
+    auto has_remote_descendant = any_of(active_document_inclusive_descendant_navigables(), [](auto const& navigable) {
+        return is<RemoteNavigable>(*navigable);
+    });
+    if (!has_remote_descendant) {
+        render_svg_screenshot_of_painted_subtree(capture_rect, device_pixel_ratio, paint_config, move(callback));
+        return;
+    }
+    compositor_context().prepare_remote_descendants_for_screenshot([weak_this = GC::Weak { *this }, capture_rect, device_pixel_ratio, paint_config, callback = move(callback)]() mutable {
+        if (!weak_this || weak_this->has_been_destroyed() || !weak_this->has_compositor_context()) {
+            callback({});
+            return;
+        }
+        weak_this->render_svg_screenshot_of_painted_subtree(capture_rect, device_pixel_ratio, paint_config, move(callback));
+    });
+}
+
+void LocalNavigable::render_svg_screenshot_of_painted_subtree(Gfx::IntRect capture_rect, double device_pixel_ratio, PaintConfig paint_config, Function<void(Optional<Core::AnonymousBuffer>)>&& callback)
+{
+    if (auto document = active_document())
+        document->update_layout(DOM::UpdateLayoutReason::ProcessScreenshot);
+    page().prepare_canvas_contexts_for_compositing();
+    auto navigables = hosted_inclusive_descendant_navigables();
+    for (auto& navigable : navigables.in_reverse()) {
+        if (navigable.ptr() != this)
+            navigable->paint_next_frame_if_needed(DOM::UpdateLayoutReason::ProcessScreenshot);
+    }
+
+    if (!commit_frame(paint_config)) {
+        callback({});
+        return;
+    }
+    main_thread_event_loop().take_committed_frames_in();
+    compositor_context().request_svg_screenshot(capture_rect, device_pixel_ratio, move(callback));
+}
+
 void LocalNavigable::abort_in_flight_smooth_scrolls(Web::AsyncScrollNodeStableID stable_node_id)
 {
     if (has_compositor_context())

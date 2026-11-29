@@ -2665,6 +2665,11 @@ void PageClient::page_did_take_screenshot(Gfx::ShareableBitmap const& screenshot
     client().async_did_take_screenshot(m_id, screenshot);
 }
 
+void PageClient::page_did_take_svg_screenshot(Optional<Core::AnonymousBuffer> const& svg_data)
+{
+    client().async_did_take_svg_screenshot(m_id, svg_data);
+}
+
 WebDriverConnection& PageClient::ensure_webdriver_session()
 {
     if (!m_webdriver)
@@ -3085,6 +3090,11 @@ Web::Compositor::CompositorHost const* PageClient::compositor_host() const
 void PageClient::queue_screenshot_task(Optional<Web::UniqueNodeID> node_id)
 {
     page().queue_screenshot_task(node_id);
+}
+
+void PageClient::queue_svg_screenshot_task(bool full_page, Optional<Gfx::IntRect> region)
+{
+    page().queue_svg_screenshot_task(full_page, region);
 }
 
 }

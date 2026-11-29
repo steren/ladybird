@@ -1338,6 +1338,12 @@ void WebContentPage::did_take_screenshot(Gfx::ShareableBitmap screenshot)
         view().did_receive_screenshot({}, screenshot);
 }
 
+void WebContentPage::did_take_svg_screenshot(Optional<Core::AnonymousBuffer> svg_data)
+{
+    if (displays_tab())
+        view().did_receive_svg_screenshot({}, svg_data);
+}
+
 void WebContentPage::did_get_internal_page_info(WebView::PageInfoType type, Optional<Core::AnonymousBuffer> info)
 {
     if (displays_tab())

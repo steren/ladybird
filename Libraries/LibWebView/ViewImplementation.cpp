@@ -4277,6 +4277,8 @@ void ViewImplementation::display_page_changed(RefPtr<WebContentPage> previous_pa
     // Screenshot and page info requests went to the outgoing page, so only it could answer them.
     if (auto pending_screenshot = move(m_pending_screenshot))
         pending_screenshot->reject(Error::from_string_literal("The displayed page changed before taking the screenshot"));
+    if (auto pending_svg_screenshot = move(m_pending_svg_screenshot))
+        pending_svg_screenshot->reject(Error::from_string_literal("The displayed page changed before taking the SVG screenshot"));
     if (auto pending_info_request = move(m_pending_info_request))
         pending_info_request->reject(Error::from_string_literal("The displayed page changed before sending its info"));
 
@@ -5524,27 +5526,20 @@ static ErrorOr<void> write_screenshot_to_path(ReadonlyBytes encoded, LexicalPath
     return {};
 }
 
-static NonnullRefPtr<Core::Promise<LexicalPath>> write_screenshot(Gfx::Bitmap const* bitmap)
+static NonnullRefPtr<Core::Promise<LexicalPath>> write_encoded_screenshot(ByteBuffer encoded, StringView default_extension)
 {
-    if (!bitmap)
-        return Core::Promise<LexicalPath>::rejected(Error::from_string_literal("Failed to take a screenshot"));
-
-    // NB: The bitmap may be gone, or show something else, by the time a path is chosen.
-    auto encoded = Gfx::PNGWriter::encode(*bitmap);
-    if (encoded.is_error())
-        return Core::Promise<LexicalPath>::rejected(encoded.release_error());
-
-    auto destination = [] {
+    auto destination = [default_extension] {
         if (auto const& screenshot_path = Application::browser_options().screenshot_path; screenshot_path.has_value())
             return Core::Promise<LexicalPath>::resolved(LexicalPath { *screenshot_path });
 
-        auto file = AK::UnixDateTime::now().to_byte_string("screenshot-%Y-%m-%d-%H-%M-%S.png"sv);
+        auto timestamp = AK::UnixDateTime::now().to_byte_string("screenshot-%Y-%m-%d-%H-%M-%S"sv);
+        auto file = ByteString::formatted("{}.{}", timestamp, default_extension);
         return Application::the().path_for_downloaded_file(file);
     }();
 
     auto promise = Core::Promise<LexicalPath>::construct();
     destination
-        ->when_resolved([promise, encoded = encoded.release_value()](auto const& path) {
+        ->when_resolved([promise, encoded = move(encoded)](auto const& path) {
             if (auto result = write_screenshot_to_path(encoded, path); result.is_error())
                 promise->reject(result.release_error());
             else
@@ -5556,11 +5551,39 @@ static NonnullRefPtr<Core::Promise<LexicalPath>> write_screenshot(Gfx::Bitmap co
     return promise;
 }
 
-static void report_saved_screenshot(Core::Promise<LexicalPath>& screenshot)
+static NonnullRefPtr<Core::Promise<LexicalPath>> write_screenshot(Gfx::Bitmap const* bitmap)
+{
+    if (!bitmap)
+        return Core::Promise<LexicalPath>::rejected(Error::from_string_literal("Failed to take a screenshot"));
+
+    // NB: The bitmap may be gone, or show something else, by the time a path is chosen.
+    auto encoded = Gfx::PNGWriter::encode(*bitmap);
+    if (encoded.is_error())
+        return Core::Promise<LexicalPath>::rejected(encoded.release_error());
+
+    return write_encoded_screenshot(encoded.release_value(), "png"sv);
+}
+
+static NonnullRefPtr<Core::Promise<LexicalPath>> write_svg_screenshot(Optional<Core::AnonymousBuffer> const& svg_data)
+{
+    if (!svg_data.has_value() || !svg_data->is_valid())
+        return Core::Promise<LexicalPath>::rejected(Error::from_string_literal("Failed to take an SVG screenshot"));
+
+    if (auto validation = svg_data->validate_backing_size(); validation.is_error())
+        return Core::Promise<LexicalPath>::rejected(validation.release_error());
+
+    auto copied = ByteBuffer::copy(svg_data->bytes());
+    if (copied.is_error())
+        return Core::Promise<LexicalPath>::rejected(copied.release_error());
+
+    return write_encoded_screenshot(copied.release_value(), "svg"sv);
+}
+
+static void report_saved_screenshot(Core::Promise<LexicalPath>& screenshot, StringView title = "Screenshot"sv)
 {
     screenshot
-        .when_resolved([](auto const& path) {
-            Application::the().display_download_confirmation_dialog("Screenshot"sv, path);
+        .when_resolved([title](auto const& path) {
+            Application::the().display_download_confirmation_dialog(title, path);
         })
         .when_rejected([](auto const& error) {
             if (error.is_errno() && error.code() == ECANCELED)
@@ -5646,6 +5669,40 @@ void ViewImplementation::did_receive_screenshot(Badge<WebContentPage>, Gfx::Shar
         });
 
     m_pending_screenshot = nullptr;
+}
+
+NonnullRefPtr<Core::Promise<LexicalPath>> ViewImplementation::take_svg_screenshot(ScreenshotType type, Optional<Gfx::IntRect> region)
+{
+    if (m_pending_svg_screenshot)
+        return Core::Promise<LexicalPath>::rejected(Error::from_string_literal("An SVG screenshot request is already in progress"));
+
+    auto promise = Core::Promise<LexicalPath>::construct();
+    m_pending_svg_screenshot = promise;
+    page().async_take_svg_screenshot(type == ScreenshotType::Full, region);
+    return promise;
+}
+
+void ViewImplementation::take_and_save_svg_screenshot(ScreenshotType type, Optional<Gfx::IntRect> region)
+{
+    report_saved_screenshot(*take_svg_screenshot(type, region), "SVG Screenshot"sv);
+}
+
+void ViewImplementation::did_receive_svg_screenshot(Badge<WebContentPage>, Optional<Core::AnonymousBuffer> const& svg_data)
+{
+    if (!m_pending_svg_screenshot) {
+        page().client().did_misbehave("did_take_svg_screenshot"sv, "no SVG screenshot was requested"sv);
+        return;
+    }
+
+    write_svg_screenshot(svg_data)
+        ->when_resolved([pending_screenshot = m_pending_svg_screenshot](auto const& path) {
+            pending_screenshot->resolve(path);
+        })
+        .when_rejected([pending_screenshot = m_pending_svg_screenshot](auto& error) {
+            pending_screenshot->reject(move(error));
+        });
+
+    m_pending_svg_screenshot = nullptr;
 }
 
 NonnullRefPtr<Core::Promise<String>> ViewImplementation::request_internal_page_info(PageInfoType type)

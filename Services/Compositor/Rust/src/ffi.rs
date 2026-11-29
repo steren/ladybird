@@ -228,6 +228,17 @@ pub unsafe extern "C" fn compositor_core_paint_screenshot(
     core.paint_screenshot(CompositorContextId(context_id), &surface, time(now_nanoseconds))
 }
 
+/// Replays a screenshot of the context into the host's active SVG painter, answering false for a context with nothing
+/// to paint yet.
+#[unsafe(no_mangle)]
+pub extern "C" fn compositor_core_paint_svg_screenshot(
+    core: &CompositorCore,
+    context_id: u64,
+    now_nanoseconds: i64,
+) -> bool {
+    core.paint_svg_screenshot(CompositorContextId(context_id), time(now_nanoseconds))
+}
+
 /// The surface that holds the frame on screen as a whole, with one reference that the caller takes over, and the size
 /// of the frame in it. Answers null where no frame is on screen.
 #[unsafe(no_mangle)]

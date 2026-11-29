@@ -314,7 +314,14 @@ void Page::navigable_document_destroyed(Badge<DOM::Document>, HTML::LocalNavigab
 
 void Page::queue_screenshot_task(Optional<UniqueNodeID> node_id)
 {
-    m_screenshot_tasks.enqueue({ node_id });
+    m_screenshot_tasks.enqueue({ .node_id = node_id, .is_svg = false, .svg_full_page = false, .svg_region = {} });
+    local_traversable()->set_needs_repaint();
+    client().request_frame();
+}
+
+void Page::queue_svg_screenshot_task(bool full_page, Optional<Gfx::IntRect> region)
+{
+    m_screenshot_tasks.enqueue({ .node_id = {}, .is_svg = true, .svg_full_page = full_page, .svg_region = region });
     local_traversable()->set_needs_repaint();
     client().request_frame();
 }
@@ -328,6 +335,46 @@ void Page::process_screenshot_requests()
     auto navigable = local_traversable();
     while (!m_screenshot_tasks.is_empty()) {
         auto task = m_screenshot_tasks.dequeue();
+        if (task.is_svg) {
+            if (!navigable->active_document()) {
+                client.page_did_take_svg_screenshot({});
+                continue;
+            }
+            Layout::ForcedReadScope read { *navigable->active_document() };
+            navigable->active_document()->update_layout(DOM::UpdateLayoutReason::ProcessScreenshot);
+            auto const* layout_node = navigable->active_document()->layout_node(read);
+            if (!layout_node || !Painting::has_committed_box(*layout_node)) {
+                client.page_did_take_svg_screenshot({});
+                continue;
+            }
+
+            Gfx::IntRect capture_rect;
+            HTML::PaintConfig paint_config { .paint_overlay = true };
+            if (task.svg_full_page) {
+                auto scrollable_overflow_rect = Painting::scrollable_overflow_rect(*layout_node);
+                if (!scrollable_overflow_rect.has_value()) {
+                    client.page_did_take_svg_screenshot({});
+                    continue;
+                }
+                capture_rect = enclosing_device_rect(scrollable_overflow_rect.value()).to_type<int>();
+                paint_config.records_whole_document = true;
+                paint_config.canvas_fill_rect = capture_rect;
+            } else {
+                auto viewport_rect = Gfx::IntRect { {}, navigable->viewport_size_in_device_pixels() };
+                capture_rect = task.svg_region.has_value() ? task.svg_region->intersected(viewport_rect) : viewport_rect;
+                paint_config.canvas_fill_rect = viewport_rect;
+            }
+
+            if (capture_rect.is_empty()) {
+                client.page_did_take_svg_screenshot({});
+                continue;
+            }
+
+            navigable->render_svg_screenshot(capture_rect, client.device_pixel_ratio(), paint_config, [&client](Optional<Core::AnonymousBuffer> svg_data) {
+                client.page_did_take_svg_screenshot(svg_data);
+            });
+            continue;
+        }
         if (task.node_id.has_value()) {
             auto const* layout_node = [&]() -> Layout::Node const* {
                 auto* dom_node = DOM::Node::from_unique_id(*task.node_id);

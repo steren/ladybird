@@ -124,6 +124,12 @@ void CompositorContextHandle::request_screenshot(NonnullRefPtr<Gfx::Bitmap> targ
     m_host.request_screenshot(m_context_id, move(target_bitmap), move(callback));
 }
 
+void CompositorContextHandle::request_svg_screenshot(Gfx::IntRect capture_rect, double device_pixel_ratio, Function<void(Optional<Core::AnonymousBuffer>)>&& callback)
+{
+    m_host.flush_canvas_2d_stream();
+    m_host.request_svg_screenshot(m_context_id, capture_rect, device_pixel_ratio, move(callback));
+}
+
 void CompositorContextHandle::prepare_remote_descendants_for_screenshot(Function<void()>&& callback)
 {
     m_host.prepare_remote_descendants_for_screenshot(m_context_id, move(callback));
@@ -430,6 +436,16 @@ void CompositorHost::request_screenshot(Web::CompositorContextId context_id, Non
     }
     if (callback)
         callback(ScreenshotResult::Failed);
+}
+
+void CompositorHost::request_svg_screenshot(Web::CompositorContextId context_id, Gfx::IntRect capture_rect, double device_pixel_ratio, Function<void(Optional<Core::AnonymousBuffer>)>&& callback)
+{
+    if (auto* connection = compositor_connection()) {
+        connection->request_svg_screenshot(context_id, capture_rect, device_pixel_ratio, move(callback));
+        return;
+    }
+    if (callback)
+        callback({});
 }
 
 }

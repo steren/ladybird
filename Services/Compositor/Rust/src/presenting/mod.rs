@@ -372,6 +372,10 @@ impl ContextPresenting {
         self.window_resize_in_progress = false;
     }
 
+    pub fn viewport_size(&self) -> IntSize {
+        self.viewport_size
+    }
+
     /// The viewport rect of the next frame, or of the frame presented last, at the viewport size.
     pub fn viewport_rect_of_current_frame(&self) -> Option<IntRect> {
         if self.viewport_size.is_empty() {
@@ -1100,6 +1104,38 @@ impl ContextPresenting {
             env.raster.restore_to_count(target, save_count);
         }
         env.raster.flush(target);
+    }
+
+    /// Replays a screenshot directly into the host's active SVG painter, bypassing layer/tile rasterization.
+    pub fn paint_svg_screenshot(
+        &mut self,
+        env: &PresentingEnvironment<'_>,
+        display_list: &Rc<DisplayList>,
+        frame_inputs: &FrameInputs,
+    ) {
+        assert_eq!(
+            display_list.compatible_visual_context_tree_structural_epoch(),
+            frame_inputs.visual_context_tree.structural_epoch()
+        );
+        let scroll_offsets = frame_inputs.presented_scroll_state_snapshot.device_offsets();
+        env.raster.paint_svg(env.context_id, |painter| {
+            let replay_frame = ReplayFrame {
+                scroll_offsets,
+                scrollbars: &frame_inputs.scrollbars,
+                time_ns: frame_inputs.painted_at.nanoseconds(),
+                composited_contexts: env.nested_contexts,
+            };
+            let storage = display_list.storage();
+            let tree = frame_inputs.visual_context_tree.as_arc();
+            replay_display_list(
+                tree,
+                storage,
+                display_list.root_group_color(),
+                &replay_frame,
+                ReplaySelection::default(),
+                painter,
+            );
+        });
     }
 
     /// Paints a screenshot as the first frame of a context that only the reader of the screenshot sees, through layers

@@ -241,6 +241,10 @@ static NonnullRefPtr<Menu> create_page_context_menu(RemoteView& view, ContextMen
             if (view.on_request_screenshot)
                 view.on_request_screenshot();
         })));
+        menu->add_action(Action::create("Take SVG screenshot"sv, ActionID::TakeSVGScreenshot, on_view(view_id, [](RemoteView& view) {
+            if (view.on_request_svg_screenshot)
+                view.on_request_svg_screenshot();
+        })));
     }
     add_inspect_element_action(*menu, view_id, request);
     return menu;

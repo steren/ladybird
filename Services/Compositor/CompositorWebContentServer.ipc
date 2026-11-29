@@ -116,6 +116,7 @@ endpoint CompositorWebContentServer
     [RustReceiver] hurry_rendering_opportunity(Web::CompositorContextId context_id) =|
     [RustReceiver, RustSender] present_frame(Web::CompositorContextId context_id, Gfx::IntRect viewport_rect) =|
     request_screenshot(Web::CompositorContextId context_id, Compositing::ScreenshotRequestId request_id, Gfx::ShareableBitmap target_bitmap) =|
+    request_svg_screenshot(Web::CompositorContextId context_id, Compositing::ScreenshotRequestId request_id, Gfx::IntRect capture_rect, double device_pixel_ratio) =|
     // Has the processes that own the context's descendants in other processes paint them, and answers with
     // remote_descendants_prepared_for_screenshot() once the compositor has their frames.
     prepare_remote_descendants_for_screenshot(Web::CompositorContextId context_id, u64 request_id) =|

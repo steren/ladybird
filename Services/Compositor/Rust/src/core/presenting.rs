@@ -126,6 +126,86 @@ impl CompositedContexts for ContextsNestedIn<'_> {
     }
 }
 
+// Nested contexts for an SVG screenshot, replayed directly as vectors into the active SVG painter.
+struct SvgContextsNestedIn<'a> {
+    core: &'a CompositorCore,
+    parent_context_id: CompositorContextId,
+    now: MonotonicTime,
+}
+
+impl NestedContexts for SvgContextsNestedIn<'_> {
+    fn frame_generation_of(&self, child_context_id: CompositorContextId) -> Option<u64> {
+        let child_state = self.core.context_if_present(child_context_id)?;
+        if child_state.try_borrow().ok()?.parent_context_id() != Some(self.parent_context_id) {
+            return None;
+        }
+        let child_presenting = self.core.presenting_of(child_context_id)?.try_borrow().ok()?;
+        Some(child_presenting.frame_generation())
+    }
+}
+
+impl CompositedContexts for SvgContextsNestedIn<'_> {
+    fn resolve(
+        &self,
+        child_context_id: u64,
+        destination_rect: FloatRect,
+        canvas_matrix: &FloatMatrix4x4,
+        visible_device_rect: IntRect,
+    ) -> Option<ResolvedCompositedContext> {
+        self.core.resolve_composited_context(
+            self.parent_context_id,
+            CompositorContextId(child_context_id),
+            destination_rect,
+            canvas_matrix,
+            visible_device_rect,
+            self.now,
+        )
+    }
+
+    fn replay_into_painter(&self, child_context_id: u64, destination_rect: FloatRect) -> bool {
+        let child_id = CompositorContextId(child_context_id);
+        let Some(child_state) = self.core.context_if_present(child_id) else {
+            return false;
+        };
+        if child_state.try_borrow().ok().and_then(|s| s.parent_context_id()) != Some(self.parent_context_id) {
+            return false;
+        }
+        let Some(child_presenting_cell) = self.core.presenting_of(child_id) else {
+            return false;
+        };
+        let Ok(mut child_presenting) = child_presenting_cell.try_borrow_mut() else {
+            return false;
+        };
+        let (display_list, screenshot_inputs) = {
+            let Ok(mut state) = child_state.try_borrow_mut() else {
+                return false;
+            };
+            let Some(display_list) = state.display_list() else {
+                return false;
+            };
+            (display_list, state.frame_inputs_for_screenshot(self.now))
+        };
+        let viewport_size = child_presenting.viewport_size();
+        let content_rect = if viewport_size.is_empty() {
+            FloatRect::new(0.0, 0.0, destination_rect.width, destination_rect.height)
+        } else {
+            FloatRect::new(0.0, 0.0, viewport_size.width as f32, viewport_size.height as f32)
+        };
+        self.core
+            .raster
+            .begin_svg_nested_context(destination_rect, content_rect);
+        let nested_contexts = SvgContextsNestedIn {
+            core: self.core,
+            parent_context_id: child_id,
+            now: self.now,
+        };
+        let environment = self.core.environment(child_id, self.now, &nested_contexts);
+        child_presenting.paint_svg_screenshot(&environment, &display_list, &screenshot_inputs.frame_inputs);
+        self.core.raster.end_svg_nested_context();
+        true
+    }
+}
+
 impl CompositorCore {
     pub(super) fn presenting_of(&self, context_id: CompositorContextId) -> Option<&RefCell<ContextPresenting>> {
         self.presenting.get(&context_id)
@@ -1309,6 +1389,33 @@ impl CompositorCore {
         presenting
             .borrow_mut()
             .paint_screenshot(&environment, target, &display_list, &screenshot_inputs.frame_inputs);
+        if screenshot_inputs.scrollbar_fades_changed {
+            let viewport_rect = presenting.borrow().viewport_rect_of_current_frame();
+            if let Some(viewport_rect) = viewport_rect {
+                self.schedule_present_frame(context_id, PendingFrame::within(viewport_rect), now);
+            }
+        }
+        true
+    }
+
+    pub(super) fn paint_svg_screenshot_inner(&self, context_id: CompositorContextId, now: MonotonicTime) -> bool {
+        let (Some(context), Some(presenting)) = (self.context_if_present(context_id), self.presenting_of(context_id))
+        else {
+            return false;
+        };
+        let Some(display_list) = context.borrow().display_list() else {
+            return false;
+        };
+        let screenshot_inputs = context.borrow_mut().frame_inputs_for_screenshot(now);
+        let nested_contexts = SvgContextsNestedIn {
+            core: self,
+            parent_context_id: context_id,
+            now,
+        };
+        let environment = self.environment(context_id, now, &nested_contexts);
+        presenting
+            .borrow_mut()
+            .paint_svg_screenshot(&environment, &display_list, &screenshot_inputs.frame_inputs);
         if screenshot_inputs.scrollbar_fades_changed {
             let viewport_rect = presenting.borrow().viewport_rect_of_current_frame();
             if let Some(viewport_rect) = viewport_rect {

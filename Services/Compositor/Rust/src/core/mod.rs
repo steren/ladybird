@@ -721,6 +721,14 @@ impl CompositorCore {
         painted
     }
 
+    pub fn paint_svg_screenshot(&self, context_id: CompositorContextId, now: MonotonicTime) -> bool {
+        let _entered = self.enter();
+
+        let painted = self.paint_svg_screenshot_inner(context_id, now);
+        self.finish_entry(now);
+        painted
+    }
+
     pub fn presented_frame_for_snapshot(
         &self,
         context_id: CompositorContextId,

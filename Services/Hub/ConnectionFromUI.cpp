@@ -1509,6 +1509,14 @@ void ConnectionFromUI::view_take_and_save_screenshot(u64 view_id, WebView::ViewI
     }
 }
 
+void ConnectionFromUI::view_take_and_save_svg_screenshot(u64 view_id, WebView::ViewImplementation::ScreenshotType screenshot_type, Optional<Gfx::IntRect> region)
+{
+    if (auto* view = find_view(view_id)) {
+        view->take_and_save_svg_screenshot(screenshot_type, region);
+        view->push_state_to_ui();
+    }
+}
+
 void ConnectionFromUI::view_request_close(u64 view_id)
 {
     if (auto* view = find_view(view_id)) {

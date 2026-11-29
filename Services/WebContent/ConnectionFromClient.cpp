@@ -2837,6 +2837,17 @@ void ConnectionFromClient::take_dom_node_screenshot(Web::PageId page_id, Web::Un
     page->queue_screenshot_task(node_id);
 }
 
+void ConnectionFromClient::take_svg_screenshot(Web::PageId page_id, bool full_page, Optional<Gfx::IntRect> region)
+{
+    auto page = this->page(page_id);
+    if (!page.has_value()) {
+        async_did_take_svg_screenshot(page_id, {});
+        return;
+    }
+
+    page->queue_svg_screenshot_task(full_page, region);
+}
+
 static void append_page_text(Web::Page& page, StringBuilder& builder)
 {
     auto document = page.local_traversable()->active_document();

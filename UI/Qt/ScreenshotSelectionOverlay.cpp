@@ -83,7 +83,11 @@ ScreenshotSelectionOverlay::ScreenshotSelectionOverlay(QImage frame, QWidget* pa
     layout->setSpacing(INSTRUCTIONS_ROW_SPACING);
     auto* text_layout = new QHBoxLayout;
     text_layout->setSpacing(INSTRUCTIONS_BUTTON_SPACING);
-    auto text = purpose == Purpose::ReportIssue ? tr("Drag to select the part of the page that shows the problem.") : tr("Drag to select the part of the page to save.");
+    auto text = purpose == Purpose::ReportIssue
+        ? tr("Drag to select the part of the page that shows the problem.")
+        : (purpose == Purpose::SaveSVGScreenshot
+                ? tr("Drag to select the part of the page to save as SVG.")
+                : tr("Drag to select the part of the page to save."));
     text_layout->addWidget(new InstructionsLabel(text, instructions), 1);
     layout->addLayout(text_layout);
     auto* button_layout = new QHBoxLayout;
@@ -159,11 +163,22 @@ void ScreenshotSelectionOverlay::select(QRect area)
         qRound(area.width() * scale_x),
         qRound(area.height() * scale_y),
     };
-    finish(m_frame.copy(frame_area.intersected(m_frame.rect())));
+    auto selected_frame_area = frame_area.intersected(m_frame.rect());
+    if (on_area_selected) {
+        dismiss();
+        on_area_selected(selected_frame_area);
+        return;
+    }
+    finish(m_frame.copy(selected_frame_area));
 }
 
 void ScreenshotSelectionOverlay::use_whole_frame()
 {
+    if (on_visible_page_requested) {
+        dismiss();
+        on_visible_page_requested();
+        return;
+    }
     finish(m_frame);
 }
 

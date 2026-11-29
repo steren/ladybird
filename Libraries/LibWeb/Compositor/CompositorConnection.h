@@ -102,6 +102,7 @@ public:
     bool request_rendering_opportunity(Web::CompositorContextId, double maximum_frames_per_second);
     void hurry_rendering_opportunity(Web::CompositorContextId);
     void request_screenshot(Web::CompositorContextId, NonnullRefPtr<Gfx::Bitmap>, Function<void(ScreenshotResult)>&&);
+    void request_svg_screenshot(Web::CompositorContextId, Gfx::IntRect capture_rect, double device_pixel_ratio, Function<void(Optional<Core::AnonymousBuffer>)>&&);
     // Has the processes that own the context's descendants in other processes paint them, and calls `callback` once the
     // compositor has their frames, or once it is lost.
     void prepare_remote_descendants_for_screenshot(Web::CompositorContextId, Function<void()>&& callback);
@@ -137,6 +138,7 @@ private:
     bool did_rasterize(Layout::RustFFI::RasterizationOutcome);
     virtual void video_sink_is_up_to_date(u64 token) override;
     virtual void did_complete_screenshot(Compositing::ScreenshotRequestId) override;
+    virtual void did_complete_svg_screenshot(Compositing::ScreenshotRequestId, Core::AnonymousBuffer) override;
     virtual void did_fail_screenshot(Compositing::ScreenshotRequestId) override;
     virtual void paint_contexts_for_screenshot(u64 preparation_id, Vector<Web::CompositorContextId>) override;
     virtual void remote_descendants_prepared_for_screenshot(u64 request_id) override;
@@ -151,6 +153,7 @@ private:
     NonnullRefPtr<IPC::ThreadSafeMessagePoster> m_poster;
 
     HashMap<Compositing::ScreenshotRequestId, PendingScreenshot> m_screenshots;
+    HashMap<Compositing::ScreenshotRequestId, Function<void(Optional<Core::AnonymousBuffer>)>> m_svg_screenshots;
     HashMap<u64, Function<void()>> m_remote_descendant_preparations;
     u64 m_next_remote_descendant_preparation_id { 1 };
     // What the compositor process scrolled since the last rendering update adopted it, per context.

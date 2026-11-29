@@ -2528,7 +2528,11 @@ static NonnullRefPtr<Core::Timer> load_page_for_screenshot_and_exit(Core::EventL
     auto timer = Core::Timer::create_single_shot(
         AK::Duration::from_seconds(screenshot_timeout),
         [&]() {
-            view.take_screenshot(ViewImplementation::ScreenshotType::Full)
+            auto const& screenshot_path = Application::browser_options().screenshot_path;
+            auto promise = screenshot_path.has_value() && screenshot_path->ends_with(".svg"sv, CaseSensitivity::CaseInsensitive)
+                ? view.take_svg_screenshot(ViewImplementation::ScreenshotType::Full)
+                : view.take_screenshot(ViewImplementation::ScreenshotType::Full);
+            promise
                 ->when_resolved([&event_loop](auto const& path) {
                     outln("Saved screenshot to: {}", path);
                     event_loop.quit(0);

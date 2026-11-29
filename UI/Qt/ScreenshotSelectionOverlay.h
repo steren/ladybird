@@ -31,6 +31,7 @@ public:
     enum class Purpose {
         ReportIssue,
         SaveScreenshot,
+        SaveSVGScreenshot,
     };
 
     ScreenshotSelectionOverlay(QImage frame, QWidget* parent, Purpose = Purpose::ReportIssue);
@@ -47,6 +48,8 @@ public:
 
     Function<void()> on_close;
     Function<void(QImage)> on_finished;
+    Function<void(QRect)> on_area_selected;
+    Function<void()> on_visible_page_requested;
     Function<void()> on_full_page_requested;
     // The frame can arrive later, when the process that holds it sends it.
     Function<void(Function<void(QImage)>)> on_request_page_frame;

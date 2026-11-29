@@ -266,6 +266,9 @@ struct ScreenshotRequestForPaintThread {
     Web::CompositorContextId context_id;
     Compositing::ScreenshotRequestId request_id;
     Gfx::ShareableBitmap target;
+    bool is_svg { false };
+    Gfx::IntRect svg_capture_rect {};
+    double svg_device_pixel_ratio { 1.0 };
 };
 
 void CompositorConnection::hand_poster_to_paint_thread()
@@ -732,7 +735,34 @@ void CompositorConnection::request_screenshot(Web::CompositorContextId context_i
     auto request_id = Compositing::ScreenshotRequestId { m_next_screenshot_request_id++ };
     m_screenshots.set(request_id, PendingScreenshot { move(target_bitmap), move(callback) });
     // The screenshot is of what the compositor composes, so it goes after the frames handed to the Paint thread before.
-    paint_stage_request_screenshot(new ScreenshotRequestForPaintThread { context_id, request_id, move(shareable_bitmap) });
+    paint_stage_request_screenshot(new ScreenshotRequestForPaintThread {
+        .context_id = context_id,
+        .request_id = request_id,
+        .target = move(shareable_bitmap),
+        .is_svg = false,
+        .svg_capture_rect = {},
+        .svg_device_pixel_ratio = 1.0,
+    });
+}
+
+void CompositorConnection::request_svg_screenshot(Web::CompositorContextId context_id, Gfx::IntRect capture_rect, double device_pixel_ratio, Function<void(Optional<Core::AnonymousBuffer>)>&& callback)
+{
+    if (!can_send_message_to_compositor() || capture_rect.is_empty()) {
+        if (callback)
+            callback({});
+        return;
+    }
+
+    auto request_id = Compositing::ScreenshotRequestId { m_next_screenshot_request_id++ };
+    m_svg_screenshots.set(request_id, move(callback));
+    paint_stage_request_screenshot(new ScreenshotRequestForPaintThread {
+        .context_id = context_id,
+        .request_id = request_id,
+        .target = {},
+        .is_svg = true,
+        .svg_capture_rect = capture_rect,
+        .svg_device_pixel_ratio = device_pixel_ratio,
+    });
 }
 
 void CompositorConnection::key_event(u64 page_id, Web::KeyEvent event)
@@ -856,14 +886,26 @@ void CompositorConnection::did_complete_screenshot(Compositing::ScreenshotReques
         pending_screenshot->callback(ScreenshotResult::Taken);
 }
 
-void CompositorConnection::did_fail_screenshot(Compositing::ScreenshotRequestId request_id)
+void CompositorConnection::did_complete_svg_screenshot(Compositing::ScreenshotRequestId request_id, Core::AnonymousBuffer svg_data)
 {
-    auto pending_screenshot = take_screenshot(request_id);
-    if (!pending_screenshot.has_value())
+    auto callback = m_svg_screenshots.take(request_id);
+    if (!callback.has_value())
         return;
 
-    if (pending_screenshot->callback)
-        pending_screenshot->callback(ScreenshotResult::Failed);
+    if (*callback)
+        (*callback)(move(svg_data));
+}
+
+void CompositorConnection::did_fail_screenshot(Compositing::ScreenshotRequestId request_id)
+{
+    if (auto pending_screenshot = take_screenshot(request_id); pending_screenshot.has_value()) {
+        if (pending_screenshot->callback)
+            pending_screenshot->callback(ScreenshotResult::Failed);
+        return;
+    }
+
+    if (auto callback = m_svg_screenshots.take(request_id); callback.has_value() && *callback)
+        (*callback)({});
 }
 
 void CompositorConnection::did_lose_compositor()
@@ -879,6 +921,12 @@ void CompositorConnection::did_lose_compositor()
             entry.value.callback(ScreenshotResult::Failed);
     }
     m_screenshots.clear();
+
+    for (auto& entry : m_svg_screenshots) {
+        if (entry.value)
+            entry.value({});
+    }
+    m_svg_screenshots.clear();
 
     // Nothing will answer the preparations now, and a screenshot that waits for one goes on without a compositor.
     for (auto& entry : exchange(m_remote_descendant_preparations, {}))
@@ -987,7 +1035,9 @@ extern "C" WEB_API bool web_compositor_connection_register_image_frames(Web::Com
 extern "C" WEB_API bool web_compositor_post_screenshot_request(void* poster, void* request_pointer)
 {
     auto request = adopt_own(*static_cast<Web::Compositor::ScreenshotRequestForPaintThread*>(request_pointer));
-    auto encoded_message = MUST(Messages::CompositorWebContentServer::RequestScreenshot::static_encode(request->context_id, request->request_id, request->target));
+    auto encoded_message = request->is_svg
+        ? MUST(Messages::CompositorWebContentServer::RequestSvgScreenshot::static_encode(request->context_id, request->request_id, request->svg_capture_rect, request->svg_device_pixel_ratio))
+        : MUST(Messages::CompositorWebContentServer::RequestScreenshot::static_encode(request->context_id, request->request_id, request->target));
     return static_cast<IPC::ThreadSafeMessagePoster*>(poster)->try_post(encoded_message);
 }
 

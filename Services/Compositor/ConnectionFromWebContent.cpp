@@ -331,4 +331,13 @@ void ConnectionFromWebContent::request_screenshot(Web::CompositorContextId conte
     m_compositor_state->request_screenshot(*this, context_id, request_id, move(target_bitmap));
 }
 
+void ConnectionFromWebContent::request_svg_screenshot(Web::CompositorContextId context_id, Compositing::ScreenshotRequestId request_id, Gfx::IntRect capture_rect, double device_pixel_ratio)
+{
+    if (!context_is_owned_by_this_connection(context_id)) {
+        async_did_fail_screenshot(request_id);
+        return;
+    }
+    m_compositor_state->request_svg_screenshot(*this, context_id, request_id, capture_rect, device_pixel_ratio);
+}
+
 }

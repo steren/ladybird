@@ -131,6 +131,12 @@ pub trait CompositedContexts {
         canvas_matrix: &FloatMatrix4x4,
         visible_device_rect: IntRect,
     ) -> Option<ResolvedCompositedContext>;
+
+    /// Optionally replays the child context's display list directly into the active vector painter (such as SVG).
+    /// Returns true if the child context was handled directly and should not be drawn as a rasterized surface.
+    fn replay_into_painter(&self, _child_context_id: u64, _destination_rect: FloatRect) -> bool {
+        false
+    }
 }
 
 /// The contexts of a replay that draws no other context.
@@ -482,6 +488,13 @@ fn play_record_resolving_frame_state<'t, Painter: ReplayPainter + ?Sized>(
             if origin_snaps_to_device_pixels {
                 dst_rect.x = dst_rect.x.round();
                 dst_rect.y = dst_rect.y.round();
+            }
+            if context
+                .frame
+                .composited_contexts
+                .replay_into_painter(command.child_context_id.0, dst_rect)
+            {
+                return;
             }
             let canvas_matrix = painter.canvas_matrix();
             let visible_device_rect = painter.device_clip_bounds();

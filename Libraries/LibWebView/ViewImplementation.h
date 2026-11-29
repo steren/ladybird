@@ -655,6 +655,9 @@ public:
     void save_screenshot(Gfx::Bitmap const&);
     NonnullRefPtr<Core::Promise<LexicalPath>> take_dom_node_screenshot(Web::UniqueNodeID);
     virtual void did_receive_screenshot(Badge<WebContentPage>, Gfx::ShareableBitmap const&);
+    NonnullRefPtr<Core::Promise<LexicalPath>> take_svg_screenshot(ScreenshotType, Optional<Gfx::IntRect> region = {});
+    void take_and_save_svg_screenshot(ScreenshotType, Optional<Gfx::IntRect> region = {});
+    virtual void did_receive_svg_screenshot(Badge<WebContentPage>, Optional<Core::AnonymousBuffer> const&);
 
     NonnullRefPtr<Core::Promise<String>> request_internal_page_info(PageInfoType);
     void did_receive_internal_page_info(Badge<WebContentPage>, PageInfoType, Optional<Core::AnonymousBuffer> const&);
@@ -710,6 +713,7 @@ public:
     Function<void()> on_request_accept_dialog;
     Function<void()> on_request_website_issue_report;
     Function<void()> on_request_screenshot;
+    Function<void()> on_request_svg_screenshot;
     Function<void()> on_request_dismiss_dialog;
     Function<void(JsonObject)> on_received_dom_tree;
     Function<void(DOMNodeProperties)> on_received_dom_node_properties;
@@ -1192,6 +1196,7 @@ protected:
     RefPtr<Core::Timer> m_repeated_crash_timer;
 
     RefPtr<Core::Promise<LexicalPath>> m_pending_screenshot;
+    RefPtr<Core::Promise<LexicalPath>> m_pending_svg_screenshot;
     RefPtr<Core::Promise<String>> m_pending_info_request;
 
     u64 m_next_webdriver_user_prompt_request_id { 0 };

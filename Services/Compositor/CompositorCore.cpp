@@ -189,6 +189,11 @@ bool CompositorCore::paint_screenshot(Web::CompositorContextId context_id, Gfx::
     return RustFFI::compositor_core_paint_screenshot(m_core, context_id.value(), &surface, now().nanoseconds());
 }
 
+bool CompositorCore::paint_svg_screenshot(Web::CompositorContextId context_id)
+{
+    return RustFFI::compositor_core_paint_svg_screenshot(m_core, context_id.value(), now().nanoseconds());
+}
+
 Optional<CompositorCore::PresentedFrame> CompositorCore::presented_frame_for_snapshot(Web::CompositorContextId context_id)
 {
     Gfx::IntSize frame_size;
