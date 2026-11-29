@@ -18,7 +18,6 @@
 #include <LibCompositing/DisplayList/DisplayListResources.h>
 #include <LibCompositing/Types.h>
 #include <LibCompositing/Video/VideoFrameHold.h>
-#include <LibCore/AnonymousBuffer.h>
 #include <LibGfx/Bitmap.h>
 #include <LibGfx/ColorSpace.h>
 #include <LibGfx/Point.h>
@@ -105,7 +104,7 @@ public:
     bool request_rendering_opportunity(double maximum_frames_per_second);
     void hurry_rendering_opportunity();
     void request_screenshot(NonnullRefPtr<Gfx::Bitmap>, Function<void(ScreenshotResult)>&& callback);
-    void request_svg_screenshot(Gfx::IntRect capture_rect, double device_pixel_ratio, Function<void(Optional<Core::AnonymousBuffer>)>&& callback);
+    void flush_screenshot_frame(Function<void(bool)>&& callback);
     void prepare_remote_descendants_for_screenshot(Function<void()>&& callback);
     // Sends the canvas commands a frame may sample ahead of it, and answers whether the compositor can be reached.
     bool ready_for_frame();
@@ -184,7 +183,7 @@ public:
     bool request_rendering_opportunity(Web::CompositorContextId, double maximum_frames_per_second);
     void hurry_rendering_opportunity(Web::CompositorContextId);
     void request_screenshot(Web::CompositorContextId, NonnullRefPtr<Gfx::Bitmap>, Function<void(ScreenshotResult)>&& callback);
-    void request_svg_screenshot(Web::CompositorContextId, Gfx::IntRect capture_rect, double device_pixel_ratio, Function<void(Optional<Core::AnonymousBuffer>)>&& callback);
+    void flush_screenshot_frame(Web::CompositorContextId, Function<void(bool)>&& callback);
     void prepare_remote_descendants_for_screenshot(Web::CompositorContextId, Function<void()>&& callback);
 
 protected:

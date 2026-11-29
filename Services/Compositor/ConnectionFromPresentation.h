@@ -35,9 +35,11 @@ private:
     virtual void did_allocate_backing_stores(Web::CompositorContextId, Vector<i32> bitmap_ids, Vector<Gfx::SharedImage>&& backing_stores) override;
     virtual void did_add_backing_stores(Web::CompositorContextId, Vector<i32> bitmap_ids, Vector<Gfx::SharedImage>&& backing_stores) override;
     virtual void did_retire_backing_stores(Web::CompositorContextId, Vector<i32> bitmap_ids) override;
+    virtual void did_take_svg_screenshot(u64 request_id, Optional<Core::AnonymousBuffer>) override;
 
     virtual ErrorOr<OwnPtr<IPC::MessageBuffer>> handle_raw(IPC::RawMessage&) override;
     virtual void take_frame_snapshot(Web::CompositorContextId, u64 request_id) override;
+    virtual void take_svg_screenshot(Web::CompositorContextId, u64 request_id, Gfx::IntRect capture_rect, double device_pixel_ratio) override;
 
     bool is_bound_to(Web::CompositorContextId) const;
 

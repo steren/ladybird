@@ -4277,8 +4277,8 @@ void ViewImplementation::display_page_changed(RefPtr<WebContentPage> previous_pa
     // Screenshot and page info requests went to the outgoing page, so only it could answer them.
     if (auto pending_screenshot = move(m_pending_screenshot))
         pending_screenshot->reject(Error::from_string_literal("The displayed page changed before taking the screenshot"));
-    if (auto pending_svg_screenshot = move(m_pending_svg_screenshot))
-        pending_svg_screenshot->reject(Error::from_string_literal("The displayed page changed before taking the SVG screenshot"));
+    if (auto pending_svg_screenshot = move(m_pending_svg_screenshot); pending_svg_screenshot.has_value())
+        pending_svg_screenshot->promise->reject(Error::from_string_literal("The displayed page changed before taking the SVG screenshot"));
     if (auto pending_info_request = move(m_pending_info_request))
         pending_info_request->reject(Error::from_string_literal("The displayed page changed before sending its info"));
 
@@ -5673,12 +5673,20 @@ void ViewImplementation::did_receive_screenshot(Badge<WebContentPage>, Gfx::Shar
 
 NonnullRefPtr<Core::Promise<LexicalPath>> ViewImplementation::take_svg_screenshot(ScreenshotType type, Optional<Gfx::IntRect> region)
 {
-    if (m_pending_svg_screenshot)
+    if (m_pending_svg_screenshot.has_value())
         return Core::Promise<LexicalPath>::rejected(Error::from_string_literal("An SVG screenshot request is already in progress"));
 
     auto promise = Core::Promise<LexicalPath>::construct();
-    m_pending_svg_screenshot = promise;
-    page().async_take_svg_screenshot(type == ScreenshotType::Full, region);
+    m_pending_svg_screenshot = PendingSVGScreenshot {
+        .promise = promise,
+        .type = type,
+        .region = region,
+        .context_id = page().compositor_context_id(),
+    };
+    // Security: Ask WebContent only to prepare/commit the display list and report the full-page rect.
+    // The SVG itself is fetched directly from Compositor over the trusted Presentation channel once ready,
+    // so untrusted WebContent can neither exfiltrate cross-origin OOPIF content nor forge active SVG files.
+    page().async_prepare_svg_screenshot(type == ScreenshotType::Full);
     return promise;
 }
 
@@ -5687,22 +5695,49 @@ void ViewImplementation::take_and_save_svg_screenshot(ScreenshotType type, Optio
     report_saved_screenshot(*take_svg_screenshot(type, region), "SVG Screenshot"sv);
 }
 
-void ViewImplementation::did_receive_svg_screenshot(Badge<WebContentPage>, Optional<Core::AnonymousBuffer> const& svg_data)
+void ViewImplementation::did_prepare_svg_screenshot(Badge<WebContentPage>, Optional<Gfx::IntRect> const& document_rect)
 {
-    if (!m_pending_svg_screenshot) {
-        page().client().did_misbehave("did_take_svg_screenshot"sv, "no SVG screenshot was requested"sv);
+    if (!m_pending_svg_screenshot.has_value()) {
+        page().client().did_misbehave("did_prepare_svg_screenshot"sv, "no SVG screenshot was requested"sv);
         return;
     }
 
-    write_svg_screenshot(svg_data)
-        ->when_resolved([pending_screenshot = m_pending_svg_screenshot](auto const& path) {
-            pending_screenshot->resolve(path);
-        })
-        .when_rejected([pending_screenshot = m_pending_svg_screenshot](auto& error) {
-            pending_screenshot->reject(move(error));
-        });
+    auto pending = m_pending_svg_screenshot.release_value();
 
-    m_pending_svg_screenshot = nullptr;
+    static constexpr int MAXIMUM_SVG_CAPTURE_DIMENSION = 65536;
+    Gfx::IntRect capture_rect;
+    if (pending.type == ScreenshotType::Full) {
+        if (!document_rect.has_value() || document_rect->is_empty()) {
+            pending.promise->reject(Error::from_string_literal("Failed to prepare full-page SVG screenshot"));
+            return;
+        }
+        // Security: Clamp untrusted full-page dimensions reported by WebContent before passing to Compositor.
+        capture_rect = Gfx::IntRect {
+            document_rect->x(),
+            document_rect->y(),
+            min(document_rect->width(), MAXIMUM_SVG_CAPTURE_DIMENSION),
+            min(document_rect->height(), MAXIMUM_SVG_CAPTURE_DIMENSION),
+        };
+    } else {
+        // Security: For visible/region captures, compute bounds from the browser's own trusted viewport size.
+        auto viewport_rect = Gfx::IntRect { {}, viewport_size().to_type<int>() };
+        capture_rect = pending.region.has_value() ? pending.region->intersected(viewport_rect) : viewport_rect;
+    }
+
+    if (capture_rect.is_empty()) {
+        pending.promise->reject(Error::from_string_literal("Failed to take an SVG screenshot"));
+        return;
+    }
+
+    Application::the().take_svg_screenshot(pending.context_id, capture_rect, device_pixel_ratio(), [promise = pending.promise](Optional<Core::AnonymousBuffer> svg_data) {
+        write_svg_screenshot(svg_data)
+            ->when_resolved([promise](auto const& path) {
+                promise->resolve(path);
+            })
+            .when_rejected([promise](auto& error) {
+                promise->reject(move(error));
+            });
+    });
 }
 
 NonnullRefPtr<Core::Promise<String>> ViewImplementation::request_internal_page_info(PageInfoType type)

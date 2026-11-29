@@ -336,7 +336,8 @@ public:
 
     // Paints into the target, which must be a shareable bitmap, then calls the callback.
     void render_screenshot(NonnullRefPtr<Gfx::Bitmap> target, PaintConfig, Function<void(Compositor::ScreenshotResult)>&& callback);
-    void render_svg_screenshot(Gfx::IntRect capture_rect, double device_pixel_ratio, PaintConfig, Function<void(Optional<Core::AnonymousBuffer>)>&& callback);
+    // Prepares and flushes the display list to Compositor without reading back any SVG bytes in WebContent.
+    void prepare_svg_screenshot(PaintConfig, Function<void(bool)>&& callback);
 
     // Tells the clock lanes of the active document whether a task begins or the event loop goes idle: a task that begins
     // lets them sample the animations they held, at once. Answers whether the navigable still has lanes to tell.

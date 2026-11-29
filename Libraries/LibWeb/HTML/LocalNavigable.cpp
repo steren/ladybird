@@ -7496,14 +7496,16 @@ void LocalNavigable::render_screenshot(NonnullRefPtr<Gfx::Bitmap> target, PaintC
     });
 }
 
-void LocalNavigable::render_svg_screenshot(Gfx::IntRect capture_rect, double device_pixel_ratio, PaintConfig paint_config, Function<void(Optional<Core::AnonymousBuffer>)>&& callback)
+void LocalNavigable::prepare_svg_screenshot(PaintConfig paint_config, Function<void(bool)>&& callback)
 {
-    prepare_and_commit_subtree_for_screenshot(paint_config, [capture_rect, device_pixel_ratio, callback = move(callback)](LocalNavigable* navigable) mutable {
+    prepare_and_commit_subtree_for_screenshot(paint_config, [callback = move(callback)](LocalNavigable* navigable) mutable {
         if (!navigable) {
-            callback({});
+            callback(false);
             return;
         }
-        navigable->compositor_context().request_svg_screenshot(capture_rect, device_pixel_ratio, move(callback));
+        // Security: Only flush a data-free ordering fence to Compositor; the trusted browser presentation client
+        // captures the SVG directly from Compositor so WebContent never receives rendered cross-origin content.
+        navigable->compositor_context().flush_screenshot_frame(move(callback));
     });
 }
 

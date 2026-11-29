@@ -319,9 +319,9 @@ void Page::queue_screenshot_task(Optional<UniqueNodeID> node_id)
     client().request_frame();
 }
 
-void Page::queue_svg_screenshot_task(bool full_page, Optional<Gfx::IntRect> region)
+void Page::queue_svg_screenshot_task(bool full_page)
 {
-    m_screenshot_tasks.enqueue(SVGScreenshotTask { .full_page = full_page, .region = region });
+    m_screenshot_tasks.enqueue(SVGScreenshotTask { .full_page = full_page });
     local_traversable()->set_needs_repaint();
     client().request_frame();
 }
@@ -337,14 +337,14 @@ void Page::process_screenshot_requests()
         auto task = m_screenshot_tasks.dequeue();
         if (auto const* svg_task = task.get_pointer<SVGScreenshotTask>()) {
             if (!navigable->active_document()) {
-                client.page_did_take_svg_screenshot({});
+                client.page_did_prepare_svg_screenshot({});
                 continue;
             }
             Layout::ForcedReadScope read { *navigable->active_document() };
             navigable->active_document()->update_layout(DOM::UpdateLayoutReason::ProcessScreenshot);
             auto const* layout_node = navigable->active_document()->layout_node(read);
             if (!layout_node || !Painting::has_committed_box(*layout_node)) {
-                client.page_did_take_svg_screenshot({});
+                client.page_did_prepare_svg_screenshot({});
                 continue;
             }
 
@@ -353,25 +353,24 @@ void Page::process_screenshot_requests()
             if (svg_task->full_page) {
                 auto scrollable_overflow_rect = Painting::scrollable_overflow_rect(*layout_node);
                 if (!scrollable_overflow_rect.has_value()) {
-                    client.page_did_take_svg_screenshot({});
+                    client.page_did_prepare_svg_screenshot({});
                     continue;
                 }
                 capture_rect = enclosing_device_rect(scrollable_overflow_rect.value()).to_type<int>();
                 paint_config.records_whole_document = true;
                 paint_config.canvas_fill_rect = capture_rect;
             } else {
-                auto viewport_rect = Gfx::IntRect { {}, navigable->viewport_size_in_device_pixels() };
-                capture_rect = svg_task->region.has_value() ? svg_task->region->intersected(viewport_rect) : viewport_rect;
-                paint_config.canvas_fill_rect = viewport_rect;
+                capture_rect = Gfx::IntRect { {}, navigable->viewport_size_in_device_pixels() };
+                paint_config.canvas_fill_rect = capture_rect;
             }
 
             if (capture_rect.is_empty()) {
-                client.page_did_take_svg_screenshot({});
+                client.page_did_prepare_svg_screenshot({});
                 continue;
             }
 
-            navigable->render_svg_screenshot(capture_rect, client.device_pixel_ratio(), paint_config, [&client](Optional<Core::AnonymousBuffer> svg_data) {
-                client.page_did_take_svg_screenshot(svg_data);
+            navigable->prepare_svg_screenshot(paint_config, [&client, capture_rect](bool prepared) {
+                client.page_did_prepare_svg_screenshot(prepared ? Optional<Gfx::IntRect> { capture_rect } : Optional<Gfx::IntRect> {});
             });
             continue;
         }

@@ -331,13 +331,15 @@ void ConnectionFromWebContent::request_screenshot(Web::CompositorContextId conte
     m_compositor_state->request_screenshot(*this, context_id, request_id, move(target_bitmap));
 }
 
-void ConnectionFromWebContent::request_svg_screenshot(Web::CompositorContextId context_id, Compositing::ScreenshotRequestId request_id, Gfx::IntRect capture_rect, double device_pixel_ratio)
+void ConnectionFromWebContent::flush_screenshot_frame(Web::CompositorContextId context_id, Compositing::ScreenshotRequestId request_id)
 {
     if (!context_is_owned_by_this_connection(context_id)) {
         async_did_fail_screenshot(request_id);
         return;
     }
-    m_compositor_state->request_svg_screenshot(*this, context_id, request_id, capture_rect, device_pixel_ratio);
+    // Because IPC messages arrive in order after the Paint thread's present_frame, replying immediately confirms
+    // Compositor has installed the latest display list without returning any cross-origin page content to WebContent.
+    async_did_flush_screenshot_frame(request_id);
 }
 
 }

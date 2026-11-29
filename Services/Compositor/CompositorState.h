@@ -47,6 +47,7 @@ public:
     // The stores join the ones allocated last, and leave them again once retired.
     virtual void did_add_backing_stores(Web::CompositorContextId, Vector<i32> bitmap_ids, Vector<Gfx::SharedImage>&& backing_stores) = 0;
     virtual void did_retire_backing_stores(Web::CompositorContextId, Vector<i32> bitmap_ids) = 0;
+    virtual void did_take_svg_screenshot(u64 request_id, Optional<Core::AnonymousBuffer>) { (void)request_id; }
 };
 
 class CompositorStateWebContentClient {
@@ -63,10 +64,6 @@ public:
     virtual void video_sink_frame_freshness_changed(Media::VideoSinkHandle, bool) { }
     virtual void tell_video_sink_is_up_to_date(u64 token) = 0;
     virtual void tell_screenshot_result(Compositing::ScreenshotRequestId, bool painted) = 0;
-    virtual void tell_svg_screenshot_result(Compositing::ScreenshotRequestId request_id, Optional<Core::AnonymousBuffer>)
-    {
-        tell_screenshot_result(request_id, false);
-    }
     virtual void request_animated_image_frames(AnimatedImage::FrameRequest const&) { }
     virtual void placeholder_canvas_committed(Compositing::CanvasId, Gfx::IntSize, bool origin_clean) = 0;
     // The owner of this client's canvases, which are the only ones its contexts may draw.
@@ -144,7 +141,9 @@ public:
     void set_context_visibility(Web::CompositorContextId, Compositing::ContextVisibility);
     // Paints once the video sinks that the screenshot draws have frames following their clocks, and tells the client.
     void request_screenshot(CompositorStateWebContentClient&, Web::CompositorContextId, Compositing::ScreenshotRequestId, Gfx::ShareableBitmap);
-    void request_svg_screenshot(CompositorStateWebContentClient&, Web::CompositorContextId, Compositing::ScreenshotRequestId, Gfx::IntRect capture_rect, double device_pixel_ratio);
+    // Security: Only trusted presentation clients may request SVG screenshots; SVG bytes are delivered directly back
+    // to that presentation client rather than to WebContent.
+    void request_svg_screenshot(PresentationId, Web::CompositorContextId, u64 request_id, Gfx::IntRect capture_rect, double device_pixel_ratio);
     // Has each process that owns a descendant of the context in another process paint it, along with whatever lies below
     // it, and tells the requester once every one of them has handed over its frames, or gone away.
     void prepare_remote_descendants_for_screenshot(CompositorStateWebContentClient& requester, Web::CompositorContextId, u64 request_id);
@@ -321,16 +320,21 @@ private:
         bool was_asked_to_catch_up { false };
         bool is_drawn { false };
     };
-    struct SVGTarget {
+    struct RasterTarget {
+        WebContentClientId requester;
+        Compositing::ScreenshotRequestId request_id;
+        Gfx::ShareableBitmap target_bitmap;
+    };
+    struct PresentationSVGTarget {
+        PresentationId presentation_id;
+        u64 request_id { 0 };
         Gfx::IntRect capture_rect;
         double device_pixel_ratio { 1.0 };
     };
     // A screenshot that waits for the video sinks it draws to catch up to their clocks, ticking or not.
     struct PendingScreenshot {
-        WebContentClientId requester;
         Web::CompositorContextId context_id;
-        Compositing::ScreenshotRequestId request_id;
-        Variant<Gfx::ShareableBitmap, SVGTarget> target;
+        Variant<RasterTarget, PresentationSVGTarget> target;
         Vector<ScreenshotSink> sinks {};
         RefPtr<Core::Timer> deadline {};
     };

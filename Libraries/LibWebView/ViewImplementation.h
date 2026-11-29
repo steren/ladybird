@@ -657,7 +657,7 @@ public:
     virtual void did_receive_screenshot(Badge<WebContentPage>, Gfx::ShareableBitmap const&);
     NonnullRefPtr<Core::Promise<LexicalPath>> take_svg_screenshot(ScreenshotType, Optional<Gfx::IntRect> region = {});
     void take_and_save_svg_screenshot(ScreenshotType, Optional<Gfx::IntRect> region = {});
-    virtual void did_receive_svg_screenshot(Badge<WebContentPage>, Optional<Core::AnonymousBuffer> const&);
+    void did_prepare_svg_screenshot(Badge<WebContentPage>, Optional<Gfx::IntRect> const& document_rect);
 
     NonnullRefPtr<Core::Promise<String>> request_internal_page_info(PageInfoType);
     void did_receive_internal_page_info(Badge<WebContentPage>, PageInfoType, Optional<Core::AnonymousBuffer> const&);
@@ -1194,8 +1194,15 @@ protected:
     size_t m_crash_count = 0;
     RefPtr<Core::Timer> m_repeated_crash_timer;
 
+    struct PendingSVGScreenshot {
+        NonnullRefPtr<Core::Promise<LexicalPath>> promise;
+        ScreenshotType type { ScreenshotType::Visible };
+        Optional<Gfx::IntRect> region;
+        Web::CompositorContextId context_id;
+    };
+
     RefPtr<Core::Promise<LexicalPath>> m_pending_screenshot;
-    RefPtr<Core::Promise<LexicalPath>> m_pending_svg_screenshot;
+    Optional<PendingSVGScreenshot> m_pending_svg_screenshot;
     RefPtr<Core::Promise<String>> m_pending_info_request;
 
     u64 m_next_webdriver_user_prompt_request_id { 0 };

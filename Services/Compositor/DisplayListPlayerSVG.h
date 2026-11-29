@@ -129,8 +129,23 @@ private:
     };
 
     ResourceScope const& resources() const { return m_resource_stack.last(); }
-    Gfx::Font const& font(Compositing::FontResourceId id) const { return resources().fonts->font(id); }
-    Compositing::RegisteredImageFrame const& image_frame(Compositing::ImageFrameResourceId id) const { return resources().image_frames->image_frame(id); }
+    // Security: Always check resource membership before dereferencing DrawnFonts / DrawnImageFrames so an invalid
+    // ID from an untrusted display list or serialized filter graph cannot trigger a VERIFY crash in Compositor.
+    Gfx::Font const* try_font(Compositing::FontResourceId id) const
+    {
+        auto const* fonts = resources().fonts;
+        if (!fonts || !fonts->contains(id))
+            return nullptr;
+        return &fonts->font(id);
+    }
+    Compositing::RegisteredImageFrame const* try_image_frame(Compositing::ImageFrameResourceId id) const
+    {
+        auto const* frames = resources().image_frames;
+        if (!frames || !frames->contains(id))
+            return nullptr;
+        return &frames->image_frame(id);
+    }
+    bool check_output_budget(size_t additional_bytes = 0);
 
     StringBuilder& current_output();
     StateFrame& current_state() { return m_state_stack.last(); }
@@ -221,6 +236,7 @@ private:
     StringBuilder m_defs;
     StringBuilder m_body;
     u64 m_next_def_id { 1 };
+    bool m_exceeded_output_limit { false };
 
     Vector<ResourceScope, 4> m_resource_stack;
     Vector<StateFrame, 16> m_state_stack;

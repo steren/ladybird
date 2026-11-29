@@ -71,7 +71,7 @@ private:
     virtual void synchronize_for_testing() override { }
     virtual ErrorOr<OwnPtr<IPC::MessageBuffer>> handle_raw(IPC::RawMessage&) override;
     virtual void request_screenshot(Web::CompositorContextId, Compositing::ScreenshotRequestId request_id, Gfx::ShareableBitmap target_bitmap) override;
-    virtual void request_svg_screenshot(Web::CompositorContextId, Compositing::ScreenshotRequestId request_id, Gfx::IntRect capture_rect, double device_pixel_ratio) override;
+    virtual void flush_screenshot_frame(Web::CompositorContextId, Compositing::ScreenshotRequestId request_id) override;
     virtual void prepare_remote_descendants_for_screenshot(Web::CompositorContextId, u64 request_id) override;
     virtual void did_paint_contexts_for_screenshot(u64 preparation_id) override;
 
@@ -95,13 +95,6 @@ private:
     {
         if (painted)
             async_did_complete_screenshot(request_id);
-        else
-            async_did_fail_screenshot(request_id);
-    }
-    virtual void tell_svg_screenshot_result(Compositing::ScreenshotRequestId request_id, Optional<Core::AnonymousBuffer> svg_data) override
-    {
-        if (svg_data.has_value() && svg_data->is_valid())
-            async_did_complete_svg_screenshot(request_id, svg_data.release_value());
         else
             async_did_fail_screenshot(request_id);
     }

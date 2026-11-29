@@ -180,6 +180,10 @@ void CompositorState::unregister_presentation(CompositorStateClient& presentatio
 {
     m_core.unregister_presentation(presentation.presentation_id());
     m_presentations_by_id.remove(presentation.presentation_id());
+    m_pending_screenshots.remove_all_matching([&](u64, PendingScreenshot const& screenshot) {
+        auto const* svg = screenshot.target.get_pointer<PresentationSVGTarget>();
+        return svg && svg->presentation_id == presentation.presentation_id();
+    });
 }
 
 CompositorStateClient* CompositorState::presentation_for_context(Web::CompositorContextId context_id) const
@@ -231,8 +235,9 @@ void CompositorState::destroy_contexts_for_web_content_client(CompositorStateWeb
     m_screenshot_preparations.remove_all_matching([&](auto, auto const& preparation) {
         return preparation.requester == client.web_content_client_id();
     });
-    m_pending_screenshots.remove_all_matching([&](auto, auto const& screenshot) {
-        return screenshot.requester == client.web_content_client_id();
+    m_pending_screenshots.remove_all_matching([&](u64, PendingScreenshot const& screenshot) {
+        auto const* raster = screenshot.target.get_pointer<RasterTarget>();
+        return raster && raster->requester == client.web_content_client_id();
     });
     Vector<u64> preparations_awaiting_client;
     for (auto& [preparation_id, preparation] : m_screenshot_preparations) {
@@ -723,26 +728,49 @@ void CompositorState::set_context_visibility(Web::CompositorContextId context_id
 // How long a screenshot waits for the video sinks it draws to catch up to their clocks, after which it shows the frames
 // they have.
 static constexpr auto SCREENSHOT_VIDEO_SINK_LIMIT = AK::Duration::from_seconds(2);
+static constexpr int MAXIMUM_SVG_CAPTURE_DIMENSION = 65536;
+static constexpr size_t MAXIMUM_PENDING_SVG_SCREENSHOTS = 8;
 
 void CompositorState::request_screenshot(CompositorStateWebContentClient& requester, Web::CompositorContextId context_id, Compositing::ScreenshotRequestId request_id, Gfx::ShareableBitmap target_bitmap)
 {
     VERIFY(presented_context_if_present(context_id));
     enqueue_pending_screenshot({
-        .requester = requester.web_content_client_id(),
         .context_id = context_id,
-        .request_id = request_id,
-        .target = move(target_bitmap),
+        .target = RasterTarget { requester.web_content_client_id(), request_id, move(target_bitmap) },
     });
 }
 
-void CompositorState::request_svg_screenshot(CompositorStateWebContentClient& requester, Web::CompositorContextId context_id, Compositing::ScreenshotRequestId request_id, Gfx::IntRect capture_rect, double device_pixel_ratio)
+void CompositorState::request_svg_screenshot(PresentationId presentation_id, Web::CompositorContextId context_id, u64 request_id, Gfx::IntRect capture_rect, double device_pixel_ratio)
 {
-    VERIFY(presented_context_if_present(context_id));
+    auto fail = [&] {
+        if (auto presentation = m_presentations_by_id.get(presentation_id); presentation.has_value())
+            (*presentation)->did_take_svg_screenshot(request_id, {});
+    };
+
+    // Security: Reject invalid/extreme capture dimensions or non-finite DPR before replaying, and bound
+    // concurrent pending SVG captures to protect the shared Compositor process from CPU/memory DoS.
+    bool dpr_valid = isfinite(device_pixel_ratio) && device_pixel_ratio >= 0.1 && device_pixel_ratio <= 16.0;
+    bool rect_valid = !capture_rect.is_empty()
+        && capture_rect.width() <= MAXIMUM_SVG_CAPTURE_DIMENSION
+        && capture_rect.height() <= MAXIMUM_SVG_CAPTURE_DIMENSION;
+    if (!presented_context_if_present(context_id) || !dpr_valid || !rect_valid) {
+        fail();
+        return;
+    }
+
+    size_t pending_svg_count = 0;
+    for (auto const& [_, pending] : m_pending_screenshots) {
+        if (pending.target.has<PresentationSVGTarget>())
+            ++pending_svg_count;
+    }
+    if (pending_svg_count >= MAXIMUM_PENDING_SVG_SCREENSHOTS) {
+        fail();
+        return;
+    }
+
     enqueue_pending_screenshot({
-        .requester = requester.web_content_client_id(),
         .context_id = context_id,
-        .request_id = request_id,
-        .target = SVGTarget { capture_rect, device_pixel_ratio },
+        .target = PresentationSVGTarget { presentation_id, request_id, capture_rect, device_pixel_ratio },
     });
 }
 
@@ -849,7 +877,7 @@ void CompositorState::paint_pending_screenshot(u64 screenshot_id)
     screenshot->deadline->stop();
 
     screenshot->target.visit(
-        [&](SVGTarget const& svg) {
+        [&](PresentationSVGTarget const& svg) {
             Optional<Core::AnonymousBuffer> svg_buffer;
             if (presented_context_if_present(screenshot->context_id) && !svg.capture_rect.is_empty()) {
                 DisplayListPlayerSVG svg_player(svg.capture_rect, svg.device_pixel_ratio);
@@ -859,18 +887,19 @@ void CompositorState::paint_pending_screenshot(u64 screenshot_id)
                         svg_buffer = buffer_or_error.release_value();
                 }
             }
-            if (auto* requester = web_content_client_if_present(screenshot->requester))
-                requester->tell_svg_screenshot_result(screenshot->request_id, move(svg_buffer));
+            // Security: Deliver the SVG directly to the trusted presentation client; WebContent never sees it.
+            if (auto presentation = m_presentations_by_id.get(svg.presentation_id); presentation.has_value())
+                (*presentation)->did_take_svg_screenshot(svg.request_id, move(svg_buffer));
         },
-        [&](Gfx::ShareableBitmap& target_bitmap) {
+        [&](RasterTarget& raster) {
             auto painted = false;
-            if (presented_context_if_present(screenshot->context_id) && target_bitmap.is_valid() && target_bitmap.bitmap()) {
-                auto target_surface = Gfx::PaintingSurface::wrap_bitmap(*target_bitmap.bitmap());
+            if (presented_context_if_present(screenshot->context_id) && raster.target_bitmap.is_valid() && raster.target_bitmap.bitmap()) {
+                auto target_surface = Gfx::PaintingSurface::wrap_bitmap(*raster.target_bitmap.bitmap());
                 painted = m_core.paint_screenshot(screenshot->context_id, *target_surface);
             }
 
-            if (auto* requester = web_content_client_if_present(screenshot->requester))
-                requester->tell_screenshot_result(screenshot->request_id, painted);
+            if (auto* requester = web_content_client_if_present(raster.requester))
+                requester->tell_screenshot_result(raster.request_id, painted);
         });
 }
 

@@ -116,7 +116,9 @@ endpoint CompositorWebContentServer
     [RustReceiver] hurry_rendering_opportunity(Web::CompositorContextId context_id) =|
     [RustReceiver, RustSender] present_frame(Web::CompositorContextId context_id, Gfx::IntRect viewport_rect) =|
     request_screenshot(Web::CompositorContextId context_id, Compositing::ScreenshotRequestId request_id, Gfx::ShareableBitmap target_bitmap) =|
-    request_svg_screenshot(Web::CompositorContextId context_id, Compositing::ScreenshotRequestId request_id, Gfx::IntRect capture_rect, double device_pixel_ratio) =|
+    // Security: Ordering fence only (returns no pixels or SVG bytes). WebContent uses this to confirm its committed
+    // display list has arrived in Compositor before the trusted browser presentation client captures the SVG directly.
+    flush_screenshot_frame(Web::CompositorContextId context_id, Compositing::ScreenshotRequestId request_id) =|
     // Has the processes that own the context's descendants in other processes paint them, and answers with
     // remote_descendants_prepared_for_screenshot() once the compositor has their frames.
     prepare_remote_descendants_for_screenshot(Web::CompositorContextId context_id, u64 request_id) =|

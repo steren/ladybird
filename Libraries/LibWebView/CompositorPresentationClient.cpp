@@ -86,10 +86,21 @@ void CompositorPresentationClient::take_frame_snapshot(Web::CompositorContextId 
     async_take_frame_snapshot(context_id, request_id);
 }
 
+void CompositorPresentationClient::take_svg_screenshot(Web::CompositorContextId context_id, Gfx::IntRect capture_rect, double device_pixel_ratio, SVGScreenshotCallback callback)
+{
+    auto request_id = m_next_frame_snapshot_request_id++;
+    m_pending_svg_screenshots.set(request_id, move(callback));
+    async_take_svg_screenshot(context_id, request_id, capture_rect, device_pixel_ratio);
+}
+
 void CompositorPresentationClient::fail_pending_frame_snapshots()
 {
     auto pending_frame_snapshots = move(m_pending_frame_snapshots);
     for (auto& [_, callback] : pending_frame_snapshots)
+        callback({});
+
+    auto pending_svg_screenshots = move(m_pending_svg_screenshots);
+    for (auto& [_, callback] : pending_svg_screenshots)
         callback({});
 }
 
@@ -97,6 +108,12 @@ void CompositorPresentationClient::did_take_frame_snapshot(u64 request_id, Optio
 {
     if (auto callback = m_pending_frame_snapshots.take(request_id); callback.has_value())
         (*callback)(move(snapshot));
+}
+
+void CompositorPresentationClient::did_take_svg_screenshot(u64 request_id, Optional<Core::AnonymousBuffer> svg_data)
+{
+    if (auto callback = m_pending_svg_screenshots.take(request_id); callback.has_value())
+        (*callback)(move(svg_data));
 }
 
 void CompositorPresentationClient::did_hold_synchronized_resize_frame(u64 remote_layer_id, u64 token)

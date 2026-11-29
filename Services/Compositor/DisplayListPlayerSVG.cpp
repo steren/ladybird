@@ -41,6 +41,12 @@ using namespace Compositing;
 namespace {
 
 static constexpr size_t MAXIMUM_SVG_RASTER_FALLBACK_DIMENSION = 4096;
+// Security: Cap total serialized SVG size in the shared Compositor process so a page with many large bitmaps,
+// canvases, or deep geometry cannot OOM-crash ladybird-gpu and take down other tabs.
+static constexpr size_t MAXIMUM_SVG_OUTPUT_BYTES = 64 * MiB;
+// Security: Cap filter graph recursion depth so a maliciously nested serialized filter cannot stack-overflow
+// ladybird-gpu.
+static constexpr size_t MAXIMUM_FILTER_RECURSION_DEPTH = 64;
 
 static String format_hex_color(Gfx::Color color)
 {
@@ -344,7 +350,7 @@ public:
 
     Optional<String> write_graph()
     {
-        auto result = read_filter("SourceGraphic"_string);
+        auto result = read_filter("SourceGraphic"_string, 0);
         if (result.is_error() || !m_stream.is_eof())
             return {};
         return result.release_value();
@@ -371,11 +377,11 @@ private:
         return MUST(String::formatted("r{}", m_next_result++));
     }
 
-    ErrorOr<String> read_optional_filter(String const& default_in)
+    ErrorOr<String> read_optional_filter(String const& default_in, size_t depth)
     {
         if (!TRY(read_value<bool>()))
             return default_in;
-        return read_filter(default_in);
+        return read_filter(default_in, depth + 1);
     }
 
     ErrorOr<ReadonlyBytes> read_optional_color_table()
@@ -401,15 +407,19 @@ private:
         m_out.appendff("\" result=\"{}\"/>", result_name);
     }
 
-    ErrorOr<String> read_filter(String const& default_in)
+    ErrorOr<String> read_filter(String const& default_in, size_t depth)
     {
+        // Security: Bound recursion depth to prevent stack exhaustion from crafted filter graphs.
+        if (depth >= MAXIMUM_FILTER_RECURSION_DEPTH)
+            return Error::from_string_literal("Filter graph exceeded maximum recursion depth");
+
         using FilterOperationType = Gfx::FFI::FilterOperationType;
         auto op = TRY(read_value<FilterOperationType>());
 
         switch (op) {
         case FilterOperationType::Arithmetic: {
-            auto bg = TRY(read_optional_filter(default_in));
-            auto fg = TRY(read_optional_filter(default_in));
+            auto bg = TRY(read_optional_filter(default_in, depth));
+            auto fg = TRY(read_optional_filter(default_in, depth));
             auto k1 = TRY(read_value<float>());
             auto k2 = TRY(read_value<float>());
             auto k3 = TRY(read_value<float>());
@@ -427,18 +437,18 @@ private:
             String outer_result;
             {
                 SVGFilterWriter outer_sub(m_bytes.slice(m_stream.offset()), outer_builder, [this](u64 id) { return m_encode_image_id(id); }, m_next_result);
-                outer_result = TRY(outer_sub.read_filter(inner_sentinel));
+                outer_result = TRY(outer_sub.read_filter(inner_sentinel, depth + 1));
                 TRY(m_stream.discard(outer_sub.m_stream.offset()));
             }
-            auto inner_res = TRY(read_filter(default_in));
+            auto inner_res = TRY(read_filter(default_in, depth + 1));
             auto outer_str = TRY(outer_builder.to_string());
             auto patched = TRY(outer_str.replace(inner_sentinel.bytes_as_string_view(), inner_res.bytes_as_string_view(), ReplaceMode::All));
             m_out.append(patched);
             return outer_result;
         }
         case FilterOperationType::Blend: {
-            auto bg = TRY(read_optional_filter(default_in));
-            auto fg = TRY(read_optional_filter(default_in));
+            auto bg = TRY(read_optional_filter(default_in, depth));
+            auto fg = TRY(read_optional_filter(default_in, depth));
             auto mode = TRY(read_value<Gfx::CompositingAndBlendingOperator>());
             auto res = next_result();
             auto mode_str = blend_mode_to_css(mode);
@@ -456,8 +466,8 @@ private:
             return res;
         }
         case FilterOperationType::DisplacementMap: {
-            auto color_in = TRY(read_optional_filter(default_in));
-            auto disp_in = TRY(read_optional_filter(default_in));
+            auto color_in = TRY(read_optional_filter(default_in, depth));
+            auto disp_in = TRY(read_optional_filter(default_in, depth));
             auto scale = TRY(read_value<float>());
             auto x_sel = TRY(read_value<Gfx::FFI::ChannelSelector>());
             auto y_sel = TRY(read_value<Gfx::FFI::ChannelSelector>());
@@ -484,7 +494,7 @@ private:
             auto dy = TRY(read_value<float>());
             auto radius = TRY(read_value<float>());
             auto color = Gfx::Color::from_bgra(TRY(read_value<u32>()));
-            auto input = TRY(read_optional_filter(default_in));
+            auto input = TRY(read_optional_filter(default_in, depth));
             auto res = next_result();
             m_out.appendff("<feDropShadow in=\"{}\" dx=\"{:.2f}\" dy=\"{:.2f}\" stdDeviation=\"{:.2f}\" flood-color=\"{}\" flood-opacity=\"{:.4f}\" result=\"{}\"/>",
                 input, dx, dy, radius, format_hex_color(color), color.alpha() / 255.0f, res);
@@ -494,7 +504,7 @@ private:
             auto rx = TRY(read_value<float>());
             auto ry = TRY(read_value<float>());
             (void)TRY(read_value<bool>());
-            auto input = TRY(read_optional_filter(default_in));
+            auto input = TRY(read_optional_filter(default_in, depth));
             auto res = next_result();
             m_out.appendff("<feGaussianBlur in=\"{}\" stdDeviation=\"{:.2f} {:.2f}\" result=\"{}\"/>", input, rx, ry, res);
             return res;
@@ -502,7 +512,7 @@ private:
         case FilterOperationType::ColorFilter: {
             auto type = TRY(read_value<Gfx::ColorFilterType>());
             auto a = TRY(read_value<float>());
-            auto input = TRY(read_optional_filter(default_in));
+            auto input = TRY(read_optional_filter(default_in, depth));
             auto res = next_result();
             switch (type) {
             case Gfx::ColorFilterType::Grayscale: {
@@ -558,7 +568,7 @@ private:
             float m[20];
             for (auto& entry : m)
                 entry = TRY(read_value<float>());
-            auto input = TRY(read_optional_filter(default_in));
+            auto input = TRY(read_optional_filter(default_in, depth));
             auto res = next_result();
             emit_color_matrix(input, res, m);
             return res;
@@ -568,7 +578,7 @@ private:
             auto r = TRY(read_optional_color_table());
             auto g = TRY(read_optional_color_table());
             auto b = TRY(read_optional_color_table());
-            auto input = TRY(read_optional_filter(default_in));
+            auto input = TRY(read_optional_filter(default_in, depth));
             auto res = next_result();
             m_out.appendff("<feComponentTransfer in=\"{}\" result=\"{}\">", input, res);
             auto emit_func = [&](StringView tag, ReadonlyBytes table) {
@@ -591,14 +601,14 @@ private:
         }
         case FilterOperationType::Saturate: {
             auto sat = TRY(read_value<float>());
-            auto input = TRY(read_optional_filter(default_in));
+            auto input = TRY(read_optional_filter(default_in, depth));
             auto res = next_result();
             m_out.appendff("<feColorMatrix in=\"{}\" type=\"saturate\" values=\"{:.4f}\" result=\"{}\"/>", input, sat, res);
             return res;
         }
         case FilterOperationType::HueRotate: {
             auto angle = TRY(read_value<float>());
-            auto input = TRY(read_optional_filter(default_in));
+            auto input = TRY(read_optional_filter(default_in, depth));
             auto res = next_result();
             m_out.appendff("<feColorMatrix in=\"{}\" type=\"hueRotate\" values=\"{:.2f}\" result=\"{}\"/>", input, angle, res);
             return res;
@@ -624,10 +634,13 @@ private:
         }
         case FilterOperationType::Merge: {
             auto count = TRY(read_value<u32>());
+            // Security: Each merge input consumes at least one byte in the stream; reject impossible counts before allocating.
+            if (count > m_bytes.size() - m_stream.offset())
+                return Error::from_string_literal("Filter merge input count exceeds stream size");
             Vector<String> inputs;
             TRY(inputs.try_ensure_capacity(count));
             for (u32 i = 0; i < count; ++i)
-                inputs.unchecked_append(TRY(read_optional_filter(default_in)));
+                inputs.unchecked_append(TRY(read_optional_filter(default_in, depth)));
             auto res = next_result();
             m_out.appendff("<feMerge result=\"{}\">", res);
             for (auto const& in : inputs)
@@ -638,7 +651,7 @@ private:
         case FilterOperationType::Offset: {
             auto dx = TRY(read_value<float>());
             auto dy = TRY(read_value<float>());
-            auto input = TRY(read_optional_filter(default_in));
+            auto input = TRY(read_optional_filter(default_in, depth));
             auto res = next_result();
             m_out.appendff("<feOffset in=\"{}\" dx=\"{:.2f}\" dy=\"{:.2f}\" result=\"{}\"/>", input, dx, dy, res);
             return res;
@@ -647,7 +660,7 @@ private:
         case FilterOperationType::Dilate: {
             auto rx = TRY(read_value<float>());
             auto ry = TRY(read_value<float>());
-            auto input = TRY(read_optional_filter(default_in));
+            auto input = TRY(read_optional_filter(default_in, depth));
             auto res = next_result();
             auto op_name = op == FilterOperationType::Erode ? "erode"sv : "dilate"sv;
             m_out.appendff("<feMorphology in=\"{}\" operator=\"{}\" radius=\"{:.2f} {:.2f}\" result=\"{}\"/>", input, op_name, rx, ry, res);
@@ -670,7 +683,7 @@ private:
         case FilterOperationType::ColorSpaceConversion: {
             (void)TRY(read_value<Gfx::InterpolationColorSpace>());
             (void)TRY(read_value<Gfx::InterpolationColorSpace>());
-            return read_optional_filter(default_in);
+            return read_optional_filter(default_in, depth);
         }
         default:
             return Error::from_string_literal("Unsupported filter operation");
@@ -728,13 +741,28 @@ struct DisplayListPlayerSVG::PainterCallbacks {
 
 DisplayListPlayerSVG::DisplayListPlayerSVG(Gfx::IntRect capture_rect, double device_pixel_ratio)
     : m_capture_rect(capture_rect)
-    , m_device_pixel_ratio(device_pixel_ratio > 0.0 ? device_pixel_ratio : 1.0)
+    // Security: Guard against non-finite or extreme DPR values that would serialize as NaN/inf in SVG attributes.
+    , m_device_pixel_ratio(isfinite(device_pixel_ratio) && device_pixel_ratio >= 0.1 && device_pixel_ratio <= 16.0 ? device_pixel_ratio : 1.0)
 {
     m_state_stack.append(StateFrame {
         .ctm = Gfx::FloatMatrix4x4::identity(),
         .device_clip_bounds = capture_rect.to_type<float>(),
         .open_groups = 0,
     });
+}
+
+bool DisplayListPlayerSVG::check_output_budget(size_t additional_bytes)
+{
+    if (m_exceeded_output_limit)
+        return false;
+    size_t total = m_defs.length() + m_body.length();
+    for (auto const& group : m_buffered_groups)
+        total += group.content_buffer.length() + group.mask_buffer.length();
+    if (additional_bytes > MAXIMUM_SVG_OUTPUT_BYTES || total > MAXIMUM_SVG_OUTPUT_BYTES - additional_bytes) {
+        m_exceeded_output_limit = true;
+        return false;
+    }
+    return true;
 }
 
 DisplayListPlayerSVG::~DisplayListPlayerSVG() = default;
@@ -762,6 +790,9 @@ ErrorOr<ByteBuffer> DisplayListPlayerSVG::finish_svg()
     VERIFY(m_buffered_groups.is_empty());
     while (m_state_stack.size() > 1)
         pop_state_and_close_groups();
+
+    if (!check_output_budget())
+        return Error::from_string_literal("SVG screenshot exceeded maximum output size");
 
     double css_width = m_capture_rect.width() / m_device_pixel_ratio;
     double css_height = m_capture_rect.height() / m_device_pixel_ratio;
@@ -968,19 +999,19 @@ Optional<String> DisplayListPlayerSVG::define_blur_filter_for_radius(float blur_
 
 Optional<String> DisplayListPlayerSVG::define_filter_from_bytes(ReadonlyBytes filter_bytes)
 {
-    if (filter_bytes.is_empty())
+    if (filter_bytes.is_empty() || !check_output_budget())
         return {};
 
     StringBuilder primitives;
     SVGFilterWriter writer(filter_bytes, primitives, [this](u64 image_id) -> Optional<String> {
-        if (!resources().image_frames)
+        auto const* registered = try_image_frame(ImageFrameResourceId { image_id });
+        if (!registered)
             return {};
-        auto const& frame = image_frame(ImageFrameResourceId { image_id }).frame();
-        auto bitmap = frame.bitmap_sharing_pixels();
+        auto bitmap = registered->frame().bitmap_sharing_pixels();
         return encode_bitmap_data_uri(*bitmap);
     });
     auto final_result = writer.write_graph();
-    if (!final_result.has_value() || primitives.is_empty())
+    if (!final_result.has_value() || primitives.is_empty() || !check_output_budget(primitives.length()))
         return {};
 
     auto id = next_id("fl"sv);
@@ -991,10 +1022,14 @@ Optional<String> DisplayListPlayerSVG::define_filter_from_bytes(ReadonlyBytes fi
 
 Optional<String> DisplayListPlayerSVG::encode_bitmap_data_uri(Gfx::Bitmap const& bitmap)
 {
-    if (bitmap.width() <= 0 || bitmap.height() <= 0)
+    if (bitmap.width() <= 0 || bitmap.height() <= 0 || !check_output_budget())
         return {};
     auto encoded = Gfx::PNGWriter::encode(bitmap);
     if (encoded.is_error())
+        return {};
+    // Base64 expands bytes by ~4/3; check budget before allocating the base64 string.
+    size_t estimated_uri_bytes = ((encoded.value().size() + 2) / 3) * 4 + 32;
+    if (!check_output_budget(estimated_uri_bytes))
         return {};
     auto base64 = AK::encode_base64(encoded.value().bytes());
     if (base64.is_error())
@@ -1004,16 +1039,19 @@ Optional<String> DisplayListPlayerSVG::encode_bitmap_data_uri(Gfx::Bitmap const&
 
 Optional<DisplayListPlayerSVG::ImageDef> DisplayListPlayerSVG::ensure_image_def(ImageFrameResourceId frame_id)
 {
-    if (!resources().image_frames)
+    if (!check_output_budget())
+        return {};
+    auto const* registered = try_image_frame(frame_id);
+    if (!registered)
         return {};
     ImageDefKey key { reinterpret_cast<FlatPtr>(resources().image_frames), frame_id.value() };
     if (auto existing = m_image_defs.get(key); existing.has_value())
         return *existing;
 
-    auto const& frame = image_frame(frame_id).frame();
+    auto const& frame = registered->frame();
     auto bitmap = frame.bitmap_sharing_pixels();
     auto data_uri = encode_bitmap_data_uri(*bitmap);
-    if (!data_uri.has_value())
+    if (!data_uri.has_value() || !check_output_budget(data_uri->bytes().size()))
         return {};
 
     auto id = next_id("im"sv);
@@ -1201,6 +1239,8 @@ void DisplayListPlayerSVG::emit_rasterized_glyph_run(Gfx::Font const& gfx_font, 
 
 void DisplayListPlayerSVG::play_command_bytes(DisplayListCommandType command_type, u8 const* command, ReadonlyBytes payload)
 {
+    if (!check_output_budget())
+        return;
     TemporaryChange current_command_payload_change { m_current_command_payload, payload };
     switch (command_type) {
 #define PLAY_DISPLAY_LIST_COMMAND(command_type)                                                  \
@@ -1220,9 +1260,10 @@ void DisplayListPlayerSVG::play_command(DrawGlyphRun const& command)
     if (glyphs.is_empty() || command.color.alpha() == 0)
         return;
 
-    auto const& gfx_font = font(command.font_id);
-    if (gfx_font.is_invisible())
+    auto const* gfx_font_ptr = try_font(command.font_id);
+    if (!gfx_font_ptr || gfx_font_ptr->is_invisible())
         return;
+    auto const& gfx_font = *gfx_font_ptr;
 
     if (gfx_font.is_emoji_font()) {
         emit_rasterized_glyph_run(gfx_font, command.scale, glyphs, command.rect, command.translation, command.orientation, command.color, command.stroke_width);
@@ -1277,7 +1318,7 @@ void DisplayListPlayerSVG::play_command(DrawGlyphRun const& command)
 
 void DisplayListPlayerSVG::fill_rect(RustFFI::ResolvedFillRect const& fill)
 {
-    if (fill.color.alpha() == 0 || fill.rect.is_empty())
+    if (fill.color.alpha() == 0 || fill.rect.is_empty() || !check_output_budget())
         return;
     auto& out = current_output();
     out.appendff("<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\"",
@@ -1290,7 +1331,7 @@ void DisplayListPlayerSVG::fill_rect(RustFFI::ResolvedFillRect const& fill)
 
 void DisplayListPlayerSVG::fill_rect_with_rounded_corners(RustFFI::ResolvedFillRectWithRoundedCorners const& fill)
 {
-    if (fill.color.alpha() == 0 || fill.rect.is_empty())
+    if (fill.color.alpha() == 0 || fill.rect.is_empty() || !check_output_budget())
         return;
     auto& out = current_output();
     if (!fill.corner_radii.has_any_radius()) {
@@ -1404,12 +1445,14 @@ void DisplayListPlayerSVG::play_command(DrawVideoFrame const& command)
 
 void DisplayListPlayerSVG::play_command(DrawScaledDecodedImageFrame const& command)
 {
-    if (command.dst_rect.is_empty() || !resources().image_frames)
+    if (command.dst_rect.is_empty())
         return;
 
     if (command.src_rect.has_value()) {
-        auto const& frame = image_frame(command.frame_id).frame();
-        auto bitmap = frame.bitmap_sharing_pixels();
+        auto const* registered = try_image_frame(command.frame_id);
+        if (!registered)
+            return;
+        auto bitmap = registered->frame().bitmap_sharing_pixels();
         emit_bitmap_image(*bitmap, command.dst_rect, command.src_rect.value(), command.compositing_and_blending_operator);
         return;
     }
@@ -1481,10 +1524,12 @@ void DisplayListPlayerSVG::play_command(DrawRepeatedDecodedImageFrame const& com
 
 void DisplayListPlayerSVG::play_command(DrawTiledDecodedImageFrame const& command)
 {
-    if (command.tile_rect.is_empty() || command.clip_rect.is_empty() || !resources().image_frames)
+    if (command.tile_rect.is_empty() || command.clip_rect.is_empty())
         return;
-    auto const& frame = image_frame(command.frame_id).frame();
-    auto bitmap = frame.bitmap_sharing_pixels();
+    auto const* registered = try_image_frame(command.frame_id);
+    if (!registered)
+        return;
+    auto bitmap = registered->frame().bitmap_sharing_pixels();
     auto src_crop = Gfx::enclosing_int_rect(command.src_rect).intersected(bitmap->rect());
     if (src_crop.is_empty())
         return;
@@ -1776,9 +1821,10 @@ void DisplayListPlayerSVG::play_command(PaintTextShadow const& command)
     if (glyphs.is_empty() || layers.is_empty())
         return;
 
-    auto const& gfx_font = font(command.font_id);
-    if (gfx_font.is_invisible())
+    auto const* gfx_font_ptr = try_font(command.font_id);
+    if (!gfx_font_ptr || gfx_font_ptr->is_invisible())
         return;
+    auto const& gfx_font = *gfx_font_ptr;
 
     auto font_ascent = gfx_font.pixel_metrics().ascent;
     for (auto const& layer : layers) {
