@@ -28,6 +28,8 @@
 #include <LibMedia/VideoSinkHandle.h>
 #include <LibMediaCodecs/VideoFrame.h>
 
+class SkCanvas;
+
 namespace Compositor {
 
 using PresentedScrollbar = Compositing::RustFFI::PresentedScrollbar;
@@ -66,6 +68,9 @@ private:
         Gfx::FloatMatrix4x4 ctm { Gfx::FloatMatrix4x4::identity() };
         Gfx::FloatRect device_clip_bounds;
         size_t open_groups { 0 };
+        Optional<size_t> opened_group_start_offset;
+        size_t opened_group_end_offset { 0 };
+        size_t opened_group_buffer_depth { 0 };
     };
 
     struct BufferedGroup {
@@ -190,11 +195,13 @@ private:
     Optional<String> ensure_glyph_path_def(Gfx::Font const&, float scale, u32 glyph_id);
     void emit_rasterized_glyph_run(Gfx::Font const&, float scale, ReadonlySpan<Compositing::DisplayListGlyph>, Gfx::IntRect const& rect, Gfx::FloatPoint translation, Gfx::GlyphRunOrientation, Color, float stroke_width);
     void emit_bitmap_image(Gfx::Bitmap const&, Gfx::FloatRect const& dst_rect, Optional<Gfx::FloatRect> const& src_rect, Gfx::CompositingAndBlendingOperator);
+    void emit_perspective_rasterized(Gfx::FloatRect const& local_bounds, Gfx::CompositingAndBlendingOperator, Function<void(SkCanvas&)> const& draw);
     void emit_painting_surface(Gfx::PaintingSurface const&, Gfx::IntRect const& src_rect, Gfx::FloatRect const& dst_rect);
     void emit_filled_rect_with_url(Gfx::FloatRect const&, StringView url_id, Gfx::CompositingAndBlendingOperator);
     void emit_buffered_group(BufferedGroup&&);
 
     void push_state_copy();
+    void open_tracked_group(Function<void(StringBuilder&)> const& write_open_tag);
     void pop_state_and_close_groups();
 
     void play_command_bytes(Compositing::DisplayListCommandType, u8 const* command, ReadonlyBytes payload);

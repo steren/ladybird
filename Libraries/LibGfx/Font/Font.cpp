@@ -13,6 +13,7 @@
 #include <AK/TypeCasts.h>
 #include <AK/Utf16String.h>
 #include <LibGfx/Font/Font.h>
+#include <math.h>
 #include <LibGfx/Font/FontTable.h>
 #include <RustFFI.h>
 
@@ -279,6 +280,31 @@ bool Font::append_glyph_svg_path(u32 glyph_id, float scale, StringBuilder& build
         StringBuilder& builder;
         float factor { 1.0f };
         bool has_segments { false };
+
+        void append_coord(float value)
+        {
+            if (!isfinite(value))
+                value = 0.0f;
+            long long scaled = llround(static_cast<double>(value) * 100.0);
+            if (scaled == 0) {
+                builder.append('0');
+                return;
+            }
+            if (scaled < 0) {
+                builder.append('-');
+                scaled = -scaled;
+            }
+            long long int_part = scaled / 100;
+            long long frac_part = scaled % 100;
+            builder.appendff("{}", int_part);
+            if (frac_part != 0) {
+                builder.append('.');
+                if (frac_part % 10 == 0)
+                    builder.append(static_cast<char>('0' + (frac_part / 10)));
+                else
+                    builder.appendff("{:02}", frac_part);
+            }
+        }
     };
 
     static hb_draw_funcs_t* draw_funcs = [] {
@@ -288,7 +314,10 @@ bool Font::append_glyph_svg_path(u32 glyph_id, float scale, StringBuilder& build
             [](hb_draw_funcs_t*, void* draw_data, hb_draw_state_t*, float to_x, float to_y, void*) {
                 auto& ctx = *static_cast<DrawContext*>(draw_data);
                 ctx.has_segments = true;
-                ctx.builder.appendff("M{:.2f} {:.2f}", to_x * ctx.factor, -to_y * ctx.factor);
+                ctx.builder.append('M');
+                ctx.append_coord(to_x * ctx.factor);
+                ctx.builder.append(' ');
+                ctx.append_coord(-to_y * ctx.factor);
             },
             nullptr, nullptr);
         hb_draw_funcs_set_line_to_func(
@@ -296,7 +325,10 @@ bool Font::append_glyph_svg_path(u32 glyph_id, float scale, StringBuilder& build
             [](hb_draw_funcs_t*, void* draw_data, hb_draw_state_t*, float to_x, float to_y, void*) {
                 auto& ctx = *static_cast<DrawContext*>(draw_data);
                 ctx.has_segments = true;
-                ctx.builder.appendff("L{:.2f} {:.2f}", to_x * ctx.factor, -to_y * ctx.factor);
+                ctx.builder.append('L');
+                ctx.append_coord(to_x * ctx.factor);
+                ctx.builder.append(' ');
+                ctx.append_coord(-to_y * ctx.factor);
             },
             nullptr, nullptr);
         hb_draw_funcs_set_quadratic_to_func(
@@ -304,9 +336,14 @@ bool Font::append_glyph_svg_path(u32 glyph_id, float scale, StringBuilder& build
             [](hb_draw_funcs_t*, void* draw_data, hb_draw_state_t*, float control_x, float control_y, float to_x, float to_y, void*) {
                 auto& ctx = *static_cast<DrawContext*>(draw_data);
                 ctx.has_segments = true;
-                ctx.builder.appendff("Q{:.2f} {:.2f} {:.2f} {:.2f}",
-                    control_x * ctx.factor, -control_y * ctx.factor,
-                    to_x * ctx.factor, -to_y * ctx.factor);
+                ctx.builder.append('Q');
+                ctx.append_coord(control_x * ctx.factor);
+                ctx.builder.append(' ');
+                ctx.append_coord(-control_y * ctx.factor);
+                ctx.builder.append(' ');
+                ctx.append_coord(to_x * ctx.factor);
+                ctx.builder.append(' ');
+                ctx.append_coord(-to_y * ctx.factor);
             },
             nullptr, nullptr);
         hb_draw_funcs_set_cubic_to_func(
@@ -314,10 +351,18 @@ bool Font::append_glyph_svg_path(u32 glyph_id, float scale, StringBuilder& build
             [](hb_draw_funcs_t*, void* draw_data, hb_draw_state_t*, float control1_x, float control1_y, float control2_x, float control2_y, float to_x, float to_y, void*) {
                 auto& ctx = *static_cast<DrawContext*>(draw_data);
                 ctx.has_segments = true;
-                ctx.builder.appendff("C{:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f}",
-                    control1_x * ctx.factor, -control1_y * ctx.factor,
-                    control2_x * ctx.factor, -control2_y * ctx.factor,
-                    to_x * ctx.factor, -to_y * ctx.factor);
+                ctx.builder.append('C');
+                ctx.append_coord(control1_x * ctx.factor);
+                ctx.builder.append(' ');
+                ctx.append_coord(-control1_y * ctx.factor);
+                ctx.builder.append(' ');
+                ctx.append_coord(control2_x * ctx.factor);
+                ctx.builder.append(' ');
+                ctx.append_coord(-control2_y * ctx.factor);
+                ctx.builder.append(' ');
+                ctx.append_coord(to_x * ctx.factor);
+                ctx.builder.append(' ');
+                ctx.append_coord(-to_y * ctx.factor);
             },
             nullptr, nullptr);
         hb_draw_funcs_set_close_path_func(

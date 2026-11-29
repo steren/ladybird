@@ -9,6 +9,8 @@
 #include <AK/Vector.h>
 #include <Compositor/DisplayListPlayerSVG.h>
 #include <Compositor/DrawnResources.h>
+#include <Compositor/PaintingSurface.h>
+#include <LibGfx/Bitmap.h>
 #include <LibGfx/Color.h>
 #include <LibGfx/ColorFilterType.h>
 #include <LibGfx/CompositingAndBlendingOperator.h>
@@ -95,8 +97,8 @@ TEST_CASE(basic_shapes_and_capture_rect_transform)
     auto bytes = MUST(player.finish_svg());
     StringView svg { bytes.bytes() };
 
-    EXPECT(svg.contains("width=\"200.00\" height=\"100.00\" viewBox=\"0 0 200.00 100.00\""sv));
-    EXPECT(svg.contains("transform=\"scale(0.500000) translate(-40 -20)\""sv));
+    EXPECT(svg.contains("width=\"200\" height=\"100\" viewBox=\"0 0 200 100\""sv));
+    EXPECT(svg.contains("transform=\"scale(0.5) translate(-40 -20)\""sv));
     EXPECT(svg.contains("<rect x=\"50\" y=\"30\" width=\"100\" height=\"60\" fill=\"#ef4444\"/>"sv));
     EXPECT(svg.contains("fill=\"#22c55e\""sv));
     EXPECT(svg.contains("fill-opacity="sv));
@@ -148,7 +150,7 @@ TEST_CASE(defs_deduplication_and_user_space_filter_bounds)
     EXPECT_EQ(count_occurrences(svg, "clip-path=\"url(#"sv), 2u);
     EXPECT_EQ(count_occurrences(svg, "filter=\"url(#"sv), 2u);
     EXPECT(svg.contains("filterUnits=\"userSpaceOnUse\""sv));
-    EXPECT(svg.contains("<feGaussianBlur in=\"SourceGraphic\" stdDeviation=\"4.00 4.00\""sv));
+    EXPECT(svg.contains("<feGaussianBlur in=\"SourceGraphic\" stdDeviation=\"4 4\""sv));
 }
 
 TEST_CASE(filter_writer_compose_and_porter_duff_composite)
@@ -206,7 +208,7 @@ TEST_CASE(filter_writer_compose_and_porter_duff_composite)
     StringView svg { bytes.bytes() };
 
     EXPECT(!svg.contains("__INNER_"sv));
-    EXPECT(svg.contains("<feGaussianBlur in=\"SourceGraphic\" stdDeviation=\"2.00 2.00\""sv));
+    EXPECT(svg.contains("<feGaussianBlur in=\"SourceGraphic\" stdDeviation=\"2 2\""sv));
     EXPECT(svg.contains("<feFlood flood-color=\"#ff0000\""sv));
     EXPECT(svg.contains("<feComposite "sv));
     EXPECT(svg.contains("operator=\"in\""sv));
@@ -337,7 +339,7 @@ TEST_CASE(security_non_finite_dpr_is_sanitized)
 
         auto bytes = MUST(player.finish_svg());
         StringView svg { bytes.bytes() };
-        EXPECT(svg.contains("width=\"200.00\" height=\"100.00\" viewBox=\"0 0 200.00 100.00\""sv));
+        EXPECT(svg.contains("width=\"200\" height=\"100\" viewBox=\"0 0 200 100\""sv));
         EXPECT(!svg.contains("nan"sv));
         EXPECT(!svg.contains("inf"sv));
     }
@@ -348,16 +350,16 @@ TEST_CASE(security_output_size_budget_fails_cleanly)
     Compositor::DisplayListPlayerSVG player({ 0, 0, 1000, 1000 }, 1.0);
     Compositor::DrawnFonts fonts;
 
-    // Build a 100,000-vertex clip polygon (~1.3 MiB per unique clipPath) and push it 60 times
+    // Build a 100,000-vertex clip polygon (~1.4 MiB per unique clipPath) and push it 60 times
     // (> 64 MiB total) so the output budget triggers and finish_svg() fails cleanly.
     Vector<Gfx::FloatVector3> vertices;
     vertices.ensure_capacity(100000);
     for (size_t i = 0; i < 100000; ++i)
-        vertices.unchecked_append({ static_cast<float>(100 + (i % 900)), static_cast<float>(100 + ((i / 900) % 900)), 0.0f });
+        vertices.unchecked_append({ 100.25f + static_cast<float>(i % 800), 100.75f + static_cast<float>((i / 800) % 800), 0.0f });
 
     auto painter = player.begin_painting(fonts, nullptr, nullptr, {});
     for (int i = 0; i < 60; ++i) {
-        vertices[0].set_x(static_cast<float>(i));
+        vertices[0].set_x(0.25f + static_cast<float>(i));
         painter.push_device_space_plane_clip(painter.context, vertices.data(), vertices.size());
         painter.pop(painter.context);
     }
@@ -365,4 +367,185 @@ TEST_CASE(security_output_size_budget_fails_cleanly)
 
     auto result = player.finish_svg();
     EXPECT(result.is_error());
+}
+
+TEST_CASE(redundant_clip_and_empty_group_elision)
+{
+    Compositor::DisplayListPlayerSVG player({ 0, 0, 400, 300 }, 1.0);
+    Compositor::DrawnFonts fonts;
+
+    auto painter = player.begin_painting(fonts, nullptr, nullptr, {});
+
+    // Full-capture-rect clip should be elided completely (no <clipPath>, no <g>).
+    Compositing::ReplayClip full_clip {
+        .rect = { 0.0f, 0.0f, 400.0f, 300.0f },
+        .corner_radii = {},
+        .mode = Compositing::ClipMode::Intersect,
+    };
+    painter.push_clip(painter.context, &full_clip);
+
+    Compositing::RustFFI::ResolvedFillRect rect {
+        .rect = { 10, 20, 50, 40 },
+        .color = Gfx::Color(0x11, 0x22, 0x33, 0xff),
+        .compositing_and_blending_operator = Gfx::CompositingAndBlendingOperator::Normal,
+    };
+    painter.fill_rect(painter.context, &rect);
+
+    // Sub-clip with nothing drawn inside should have its empty <g> trimmed.
+    Compositing::ReplayClip empty_sub_clip {
+        .rect = { 50.0f, 50.0f, 20.0f, 20.0f },
+        .corner_radii = {},
+        .mode = Compositing::ClipMode::Intersect,
+    };
+    painter.push_clip(painter.context, &empty_sub_clip);
+    painter.pop(painter.context);
+
+    painter.pop(painter.context);
+    player.end_painting();
+
+    auto bytes = MUST(player.finish_svg());
+    StringView svg { bytes.bytes() };
+
+    EXPECT(!svg.contains("clip-path="sv));
+    EXPECT(!svg.contains("<g"sv));
+    EXPECT(svg.contains("<rect x=\"10\" y=\"20\" width=\"50\" height=\"40\" fill=\"#112233\"/>"sv));
+}
+
+TEST_CASE(opaque_large_bitmap_uses_jpeg_and_transparent_or_small_uses_png)
+{
+    auto render_bitmap_to_svg = [](Gfx::Bitmap& bitmap) -> ByteBuffer {
+        Compositor::DisplayListPlayerSVG player({ 0, 0, 400, 400 }, 1.0);
+        Compositor::DrawnFonts fonts;
+        auto surface = Gfx::PaintingSurface::wrap_bitmap(bitmap);
+        auto painter = player.begin_painting(fonts, nullptr, nullptr, {});
+        Compositing::RustFFI::SurfaceDraw draw {
+            .surface = surface.ptr(),
+            .source_rect = bitmap.rect(),
+            .target_rect = bitmap.rect(),
+            .filtered = false,
+        };
+        painter.draw_surface(painter.context, &draw);
+        player.end_painting();
+        return MUST(player.finish_svg());
+    };
+
+    // 1. Large opaque photo-like bitmap (300x300) -> JPEG.
+    auto opaque_large = MUST(Gfx::Bitmap::create(Gfx::BitmapFormat::BGRA8888, Gfx::AlphaType::Premultiplied, { 300, 300 }));
+    for (int y = 0; y < 300; ++y) {
+        for (int x = 0; x < 300; ++x)
+            opaque_large->set_pixel(x, y, Gfx::Color(static_cast<u8>((x * 7 + y * 3) & 0xff), static_cast<u8>((y * 5) & 0xff), static_cast<u8>((x ^ y) & 0xff), 255));
+    }
+    auto jpeg_svg = render_bitmap_to_svg(*opaque_large);
+    EXPECT(StringView { jpeg_svg.bytes() }.contains("href=\"data:image/jpeg;base64,"sv));
+
+    // 2. Large bitmap with transparency (300x300) -> PNG.
+    auto transparent_large = MUST(Gfx::Bitmap::create(Gfx::BitmapFormat::BGRA8888, Gfx::AlphaType::Premultiplied, { 300, 300 }));
+    for (int y = 0; y < 300; ++y) {
+        for (int x = 0; x < 300; ++x)
+            transparent_large->set_pixel(x, y, Gfx::Color(255, 0, 0, 128));
+    }
+    auto png_svg = render_bitmap_to_svg(*transparent_large);
+    EXPECT(StringView { png_svg.bytes() }.contains("href=\"data:image/png;base64,"sv));
+
+    // 3. Small opaque icon (32x32) -> lossless PNG.
+    auto opaque_small = MUST(Gfx::Bitmap::create(Gfx::BitmapFormat::BGRA8888, Gfx::AlphaType::Premultiplied, { 32, 32 }));
+    for (int y = 0; y < 32; ++y) {
+        for (int x = 0; x < 32; ++x)
+            opaque_small->set_pixel(x, y, Gfx::Color::NamedColor::Blue);
+    }
+    auto small_svg = render_bitmap_to_svg(*opaque_small);
+    EXPECT(StringView { small_svg.bytes() }.contains("href=\"data:image/png;base64,"sv));
+}
+
+TEST_CASE(non_srgb_gradient_samples_intermediate_stops)
+{
+    Compositor::DisplayListPlayerSVG player({ 0, 0, 200, 200 }, 1.0);
+    Compositor::DrawnFonts fonts;
+
+    struct Payload {
+        alignas(8) Gfx::Color colors[2];
+        alignas(8) float positions[2];
+    } payload {
+        .colors = { Gfx::Color(255, 0, 0, 255), Gfx::Color(0, 0, 255, 255) },
+        .positions = { 0.0f, 1.0f },
+    };
+
+    Compositing::PaintLinearGradient oklch_grad {
+        .gradient_rect = { 0, 0, 200, 100 },
+        .gradient_angle = 90.0f,
+        .color_stops = {
+            .colors = { .offset = offsetof(Payload, colors), .size = sizeof(payload.colors) },
+            .positions = { .offset = offsetof(Payload, positions), .size = sizeof(payload.positions) },
+            .repeating = false,
+        },
+        .first_stop_position = 0.0f,
+        .repeat_length = 1.0f,
+        .interpolation_method = {
+            .type = Gfx::GradientInterpolationMethod::Type::Polar,
+            .rectangular_color_space = Gfx::RectangularColorSpace::Srgb,
+            .polar_color_space = Gfx::PolarColorSpace::Oklch,
+            .hue_interpolation_method = Gfx::HueInterpolationMethod::Longer,
+        },
+        .compositing_and_blending_operator = Gfx::CompositingAndBlendingOperator::Normal,
+    };
+
+    auto painter = player.begin_painting(fonts, nullptr, nullptr, {});
+    painter.play_command(
+        painter.context,
+        Compositing::DisplayListCommandType::PaintLinearGradient,
+        reinterpret_cast<u8 const*>(&oklch_grad),
+        reinterpret_cast<u8 const*>(&payload),
+        sizeof(payload));
+    player.end_painting();
+
+    auto bytes = MUST(player.finish_svg());
+    StringView svg { bytes.bytes() };
+
+    EXPECT_EQ(count_occurrences(svg, "<linearGradient "sv), 1u);
+    // Polar longer-hue interpolation samples 16 intervals -> 17 <stop> elements.
+    EXPECT_EQ(count_occurrences(svg, "<stop "sv), 17u);
+}
+
+TEST_CASE(perspective_3d_projects_rect_vector_and_rasterizes_rounded_rect)
+{
+    Compositor::DisplayListPlayerSVG player({ 0, 0, 400, 300 }, 1.0);
+    Compositor::DrawnFonts fonts;
+
+    // Perspective matrix with non-zero m[3, 0].
+    auto perspective = Gfx::FloatMatrix4x4::identity();
+    perspective[3, 0] = 0.002f;
+
+    auto painter = player.begin_painting(fonts, nullptr, nullptr, {});
+    painter.set_matrix(painter.context, &perspective);
+
+    Compositing::RustFFI::ResolvedFillRect plain_rect {
+        .rect = { 20, 20, 100, 80 },
+        .color = Gfx::Color(0xef, 0x44, 0x44, 0xff),
+        .compositing_and_blending_operator = Gfx::CompositingAndBlendingOperator::Normal,
+    };
+    painter.fill_rect(painter.context, &plain_rect);
+
+    Compositing::RustFFI::ResolvedFillRectWithRoundedCorners rounded_rect {
+        .rect = { 150, 20, 100, 80 },
+        .color = Gfx::Color(0x22, 0xc5, 0x5e, 0xff),
+        .corner_radii = {
+            .top_left = { 12, 12 },
+            .top_right = { 12, 12 },
+            .bottom_right = { 12, 12 },
+            .bottom_left = { 12, 12 },
+        },
+    };
+    painter.fill_rect_with_rounded_corners(painter.context, &rounded_rect);
+    player.end_painting();
+
+    auto bytes = MUST(player.finish_svg());
+    StringView svg { bytes.bytes() };
+
+    // Plain rect under perspective is projected as an exact vector <path> quadrilateral (no <rect>).
+    EXPECT(!svg.contains("<rect "sv));
+    EXPECT(svg.contains("<path d=\"M"sv));
+    EXPECT(svg.contains("fill=\"#ef4444\"/>"sv));
+    // Rounded rect under perspective is rasterized cleanly via Skia's projective matrix.
+    EXPECT(svg.contains("<image "sv));
+    EXPECT(svg.contains("href=\"data:image/"sv));
 }
