@@ -170,6 +170,7 @@ impl CompositedContexts for ContextsNestedIn<'_> {
             &display_list,
             &screenshot_inputs.frame_inputs,
             Some((destination_rect, content_rect)),
+            false,
         );
         true
     }
@@ -1343,11 +1344,16 @@ impl CompositorCore {
         target: &Rc<PaintingSurface>,
         now: MonotonicTime,
     ) -> bool {
-        self.paint_screenshot_with_target(context_id, Some(target), now)
+        self.paint_screenshot_with_target(context_id, Some(target), now, false)
     }
 
-    pub(super) fn paint_svg_screenshot_inner(&self, context_id: CompositorContextId, now: MonotonicTime) -> bool {
-        self.paint_screenshot_with_target(context_id, None, now)
+    pub(super) fn paint_svg_screenshot_inner(
+        &self,
+        context_id: CompositorContextId,
+        now: MonotonicTime,
+        full_page: bool,
+    ) -> bool {
+        self.paint_screenshot_with_target(context_id, None, now, full_page)
     }
 
     fn paint_screenshot_with_target(
@@ -1355,6 +1361,7 @@ impl CompositorCore {
         context_id: CompositorContextId,
         target: Option<&Rc<PaintingSurface>>,
         now: MonotonicTime,
+        svg_full_page: bool,
     ) -> bool {
         let (Some(context), Some(presenting)) = (self.context_if_present(context_id), self.presenting_of(context_id))
         else {
@@ -1384,6 +1391,7 @@ impl CompositorCore {
                 &display_list,
                 &screenshot_inputs.frame_inputs,
                 None,
+                svg_full_page,
             );
         }
         if screenshot_inputs.scrollbar_fades_changed {

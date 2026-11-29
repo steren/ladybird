@@ -721,10 +721,10 @@ impl CompositorCore {
         painted
     }
 
-    pub fn paint_svg_screenshot(&self, context_id: CompositorContextId, now: MonotonicTime) -> bool {
+    pub fn paint_svg_screenshot(&self, context_id: CompositorContextId, now: MonotonicTime, full_page: bool) -> bool {
         let _entered = self.enter();
 
-        let painted = self.paint_svg_screenshot_inner(context_id, now);
+        let painted = self.paint_svg_screenshot_inner(context_id, now, full_page);
         self.finish_entry(now);
         painted
     }

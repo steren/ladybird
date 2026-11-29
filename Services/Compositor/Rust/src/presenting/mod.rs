@@ -1114,14 +1114,32 @@ impl ContextPresenting {
         display_list: &Rc<DisplayList>,
         frame_inputs: &FrameInputs,
         nested_placement: Option<(FloatRect, FloatRect)>,
+        full_page: bool,
     ) {
         assert_eq!(
             display_list.compatible_visual_context_tree_structural_epoch(),
             frame_inputs.visual_context_tree.structural_epoch()
         );
-        let scroll_offsets = frame_inputs.presented_scroll_state_snapshot.device_offsets();
+        let tree = frame_inputs.visual_context_tree.as_arc();
+        // For full-page SVG captures, zero the root viewport scroll offset so a scrolled page captures from (0, 0)
+        // without clipping the top of the document while preserving inner overflow scroll positions.
+        let mut full_page_scroll_offsets;
+        let scroll_offsets = if full_page && nested_placement.is_none() {
+            full_page_scroll_offsets = frame_inputs.presented_scroll_state_snapshot.device_offsets().to_vec();
+            for node in tree.compositor_scroll_table().nodes.iter() {
+                if node.is_viewport
+                    && let Some(offset) = full_page_scroll_offsets.get_mut(node.scroll_node_index.0 as usize)
+                {
+                    *offset = FloatPoint::default();
+                }
+            }
+            full_page_scroll_offsets.as_slice()
+        } else {
+            frame_inputs.presented_scroll_state_snapshot.device_offsets()
+        };
         env.raster.paint_svg(env.context_id, |painter| {
-            let mut pushed_transform = false;
+            let mut pushed_raster_to_frame = false;
+            let mut pushed_nested_transform = false;
             if let Some((destination_rect, content_rect)) = nested_placement {
                 painter.push_clip(&ReplayClip {
                     rect: destination_rect,
@@ -1139,8 +1157,11 @@ impl ContextPresenting {
                         destination_rect.x - content_rect.x * sx,
                         destination_rect.y - content_rect.y * sy,
                     ));
-                    pushed_transform = true;
+                    pushed_nested_transform = true;
                 }
+            } else if !full_page && let Some(raster_to_frame) = frame_inputs.raster_to_frame {
+                painter.push_transform(&raster_to_frame);
+                pushed_raster_to_frame = true;
             }
             let replay_frame = ReplayFrame {
                 scroll_offsets,
@@ -1149,7 +1170,6 @@ impl ContextPresenting {
                 composited_contexts: env.nested_contexts,
             };
             let storage = display_list.storage();
-            let tree = frame_inputs.visual_context_tree.as_arc();
             replay_display_list(
                 tree,
                 storage,
@@ -1158,7 +1178,10 @@ impl ContextPresenting {
                 ReplaySelection::default(),
                 painter,
             );
-            if pushed_transform {
+            if pushed_raster_to_frame {
+                painter.pop();
+            }
+            if pushed_nested_transform {
                 painter.pop();
             }
             if nested_placement.is_some() {

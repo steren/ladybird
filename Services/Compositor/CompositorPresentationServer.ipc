@@ -13,7 +13,7 @@ endpoint CompositorPresentationServer
     // Security: SVG screenshots are requested exclusively over the trusted Presentation channel (never by untrusted
     // WebContent) so a compromised renderer cannot exfiltrate cross-origin OOPIF iframe content or forge active SVG
     // bytes written to the user's disk.
-    take_svg_screenshot(Web::CompositorContextId context_id, u64 request_id, Gfx::IntRect capture_rect, double device_pixel_ratio) =|
+    take_svg_screenshot(Web::CompositorContextId context_id, u64 request_id, Gfx::IntRect capture_rect, double device_pixel_ratio, bool full_page) =|
     [RustReceiver] set_client_gpu_presentation_capability(bool supported, u64 adapter_luid) =|
     [RustReceiver] set_scrollbar_track_press_jumps(bool jumps) =|
     [RustReceiver] set_scrollbars_always_shown(bool always_shown) =|

@@ -740,7 +740,7 @@ void CompositorState::request_screenshot(CompositorStateWebContentClient& reques
     });
 }
 
-void CompositorState::request_svg_screenshot(PresentationId presentation_id, Web::CompositorContextId context_id, u64 request_id, Gfx::IntRect capture_rect, double device_pixel_ratio)
+void CompositorState::request_svg_screenshot(PresentationId presentation_id, Web::CompositorContextId context_id, u64 request_id, Gfx::IntRect capture_rect, double device_pixel_ratio, bool full_page)
 {
     auto fail = [&] {
         if (auto presentation = m_presentations_by_id.get(presentation_id); presentation.has_value())
@@ -770,7 +770,7 @@ void CompositorState::request_svg_screenshot(PresentationId presentation_id, Web
 
     enqueue_pending_screenshot({
         .context_id = context_id,
-        .target = PresentationSVGTarget { presentation_id, request_id, capture_rect, device_pixel_ratio },
+        .target = PresentationSVGTarget { presentation_id, request_id, capture_rect, device_pixel_ratio, full_page },
     });
 }
 
@@ -882,7 +882,7 @@ void CompositorState::paint_pending_screenshot(u64 screenshot_id)
             if (presented_context_if_present(screenshot->context_id) && !svg.capture_rect.is_empty()) {
                 DisplayListPlayerSVG svg_player(svg.capture_rect, svg.device_pixel_ratio);
                 TemporaryChange active_player { m_active_svg_player, &svg_player };
-                if (m_core.paint_svg_screenshot(screenshot->context_id)) {
+                if (m_core.paint_svg_screenshot(screenshot->context_id, svg.full_page)) {
                     if (auto buffer_or_error = svg_player.finish_svg_buffer(); !buffer_or_error.is_error())
                         svg_buffer = buffer_or_error.release_value();
                 }

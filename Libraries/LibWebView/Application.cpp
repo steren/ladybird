@@ -1658,13 +1658,13 @@ void Application::take_frame_snapshot(Web::CompositorContextId context_id, Funct
     m_compositor_presentation_client->take_frame_snapshot(context_id, move(callback));
 }
 
-void Application::take_svg_screenshot(Web::CompositorContextId context_id, Gfx::IntRect capture_rect, double device_pixel_ratio, Function<void(Optional<Core::AnonymousBuffer>)> callback)
+void Application::take_svg_screenshot(Web::CompositorContextId context_id, Gfx::IntRect capture_rect, double device_pixel_ratio, bool full_page, Function<void(Optional<Core::AnonymousBuffer>)> callback)
 {
     if (!m_compositor_presentation_client) {
         callback({});
         return;
     }
-    m_compositor_presentation_client->take_svg_screenshot(context_id, capture_rect, device_pixel_ratio, move(callback));
+    m_compositor_presentation_client->take_svg_screenshot(context_id, capture_rect, device_pixel_ratio, full_page, move(callback));
 }
 
 void Application::update_compositor_context_presents_from_cpu_memory(Web::CompositorContextId context_id, bool presents_from_cpu_memory)

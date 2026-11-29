@@ -36,7 +36,7 @@ public:
     // The frame the context shows, scaled down to fit within the size given. None if it has no frame, or if the
     // Compositor goes away first.
     void take_frame_snapshot(Web::CompositorContextId, FrameSnapshotCallback);
-    void take_svg_screenshot(Web::CompositorContextId, Gfx::IntRect capture_rect, double device_pixel_ratio, SVGScreenshotCallback);
+    void take_svg_screenshot(Web::CompositorContextId, Gfx::IntRect capture_rect, double device_pixel_ratio, bool full_page, SVGScreenshotCallback);
     void fail_pending_frame_snapshots();
 
 private:

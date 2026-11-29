@@ -242,7 +242,7 @@ TEST_CASE(save_screenshot_format_toggle_defaults_to_png_and_switches_to_svg)
         bool png_full_page = false;
         bool svg_requested = false;
         overlay.on_full_page_requested = [&] { png_full_page = true; };
-        overlay.on_svg_requested = [&](bool, Optional<QRect>) { svg_requested = true; };
+        overlay.on_svg_requested = [&](bool, Optional<QRect>, QSize) { svg_requested = true; };
         overlay.findChild<QPushButton*>("ScreenshotSelectionFullPageButton")->click();
         EXPECT(png_full_page);
         EXPECT(!svg_requested);
@@ -263,11 +263,13 @@ TEST_CASE(save_screenshot_format_toggle_defaults_to_png_and_switches_to_svg)
         bool svg_called = false;
         bool svg_full_page = true;
         Optional<QRect> svg_area;
+        QSize svg_frame_size;
         overlay.on_finished = [&](QImage image) { png_image = image; };
-        overlay.on_svg_requested = [&](bool full_page, Optional<QRect> area) {
+        overlay.on_svg_requested = [&](bool full_page, Optional<QRect> area, QSize frame_size) {
             svg_called = true;
             svg_full_page = full_page;
             svg_area = area;
+            svg_frame_size = frame_size;
         };
         overlay.select(QRect(40, 30, 100, 60));
         EXPECT(!png_image.has_value());
@@ -275,6 +277,7 @@ TEST_CASE(save_screenshot_format_toggle_defaults_to_png_and_switches_to_svg)
         EXPECT(!svg_full_page);
         EXPECT(svg_area.has_value());
         EXPECT_EQ(*svg_area, QRect(40, 20, 100, 40));
+        EXPECT_EQ(svg_frame_size, QSize(400, 200));
     }
 
     {
@@ -286,7 +289,7 @@ TEST_CASE(save_screenshot_format_toggle_defaults_to_png_and_switches_to_svg)
         bool svg_full_page = true;
         Optional<QRect> svg_area { QRect(1, 2, 3, 4) };
         overlay.on_finished = [&](QImage image) { png_image = image; };
-        overlay.on_svg_requested = [&](bool full_page, Optional<QRect> area) {
+        overlay.on_svg_requested = [&](bool full_page, Optional<QRect> area, QSize) {
             svg_called = true;
             svg_full_page = full_page;
             svg_area = area;
@@ -307,7 +310,7 @@ TEST_CASE(save_screenshot_format_toggle_defaults_to_png_and_switches_to_svg)
         bool svg_full_page = false;
         Optional<QRect> svg_area { QRect(1, 2, 3, 4) };
         overlay.on_full_page_requested = [&] { png_full_page = true; };
-        overlay.on_svg_requested = [&](bool full_page, Optional<QRect> area) {
+        overlay.on_svg_requested = [&](bool full_page, Optional<QRect> area, QSize) {
             svg_called = true;
             svg_full_page = full_page;
             svg_area = area;

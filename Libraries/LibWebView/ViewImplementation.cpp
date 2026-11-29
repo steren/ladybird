@@ -5729,7 +5729,9 @@ void ViewImplementation::did_prepare_svg_screenshot(Badge<WebContentPage>, Optio
         return;
     }
 
-    Application::the().take_svg_screenshot(pending.context_id, capture_rect, device_pixel_ratio(), [promise = pending.promise](Optional<Core::AnonymousBuffer> svg_data) {
+    // Include browser zoom level so exported SVG width/height/viewBox match CSS pixels at any zoom level.
+    double effective_scale = clamp(device_pixel_ratio() * zoom_level(), 0.1, 16.0);
+    Application::the().take_svg_screenshot(pending.context_id, capture_rect, effective_scale, pending.type == ScreenshotType::Full, [promise = pending.promise](Optional<Core::AnonymousBuffer> svg_data) {
         write_svg_screenshot(svg_data)
             ->when_resolved([promise](auto const& path) {
                 promise->resolve(path);

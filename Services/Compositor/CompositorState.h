@@ -143,7 +143,7 @@ public:
     void request_screenshot(CompositorStateWebContentClient&, Web::CompositorContextId, Compositing::ScreenshotRequestId, Gfx::ShareableBitmap);
     // Security: Only trusted presentation clients may request SVG screenshots; SVG bytes are delivered directly back
     // to that presentation client rather than to WebContent.
-    void request_svg_screenshot(PresentationId, Web::CompositorContextId, u64 request_id, Gfx::IntRect capture_rect, double device_pixel_ratio);
+    void request_svg_screenshot(PresentationId, Web::CompositorContextId, u64 request_id, Gfx::IntRect capture_rect, double device_pixel_ratio, bool full_page);
     // Has each process that owns a descendant of the context in another process paint it, along with whatever lies below
     // it, and tells the requester once every one of them has handed over its frames, or gone away.
     void prepare_remote_descendants_for_screenshot(CompositorStateWebContentClient& requester, Web::CompositorContextId, u64 request_id);
@@ -330,6 +330,7 @@ private:
         u64 request_id { 0 };
         Gfx::IntRect capture_rect;
         double device_pixel_ratio { 1.0 };
+        bool full_page { false };
     };
     // A screenshot that waits for the video sinks it draws to catch up to their clocks, ticking or not.
     struct PendingScreenshot {

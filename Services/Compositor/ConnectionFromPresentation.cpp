@@ -70,13 +70,13 @@ void ConnectionFromPresentation::take_frame_snapshot(Web::CompositorContextId co
     async_did_take_frame_snapshot(request_id, move(snapshot));
 }
 
-void ConnectionFromPresentation::take_svg_screenshot(Web::CompositorContextId context_id, u64 request_id, Gfx::IntRect capture_rect, double device_pixel_ratio)
+void ConnectionFromPresentation::take_svg_screenshot(Web::CompositorContextId context_id, u64 request_id, Gfx::IntRect capture_rect, double device_pixel_ratio, bool full_page)
 {
     if (!is_bound_to(context_id)) {
         async_did_take_svg_screenshot(request_id, {});
         return;
     }
-    m_compositor_state->request_svg_screenshot(m_presentation_id, context_id, request_id, capture_rect, device_pixel_ratio);
+    m_compositor_state->request_svg_screenshot(m_presentation_id, context_id, request_id, capture_rect, device_pixel_ratio, full_page);
 }
 
 void ConnectionFromPresentation::did_take_svg_screenshot(u64 request_id, Optional<Core::AnonymousBuffer> svg_data)

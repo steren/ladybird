@@ -171,6 +171,7 @@ private:
     ReadonlySpan<float> gradient_positions(Compositing::DisplayListGradientColorStops) const;
 
     String next_id(StringView prefix);
+    String intern_def(StringView prefix, StringView tag, StringView body_after_id);
     void append_transform_attr(StringBuilder&, Gfx::FloatMatrix4x4 const& matrix) const;
     void append_current_transform_attr(StringBuilder&) const;
     void append_blend_style_attr(StringBuilder&, Gfx::CompositingAndBlendingOperator) const;
@@ -251,6 +252,7 @@ private:
 
     HashMap<GlyphDefKey, Optional<String>, GlyphDefKeyTraits> m_glyph_defs;
     HashMap<ImageDefKey, ImageDef, ImageDefKeyTraits> m_image_defs;
+    HashMap<String, String> m_dedup_defs;
 
     ReadonlyBytes m_current_command_payload;
 };

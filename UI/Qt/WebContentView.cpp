@@ -1816,10 +1816,23 @@ void WebContentView::start_screenshot()
         overlay.on_full_page_requested = [this] {
             take_and_save_screenshot(ScreenshotType::Full);
         };
-        overlay.on_svg_requested = [this](bool full_page, Optional<QRect> area) {
+        overlay.on_svg_requested = [this](bool full_page, Optional<QRect> area, QSize frame_size) {
             Optional<Gfx::IntRect> region;
-            if (area.has_value())
-                region = Gfx::IntRect { area->x(), area->y(), area->width(), area->height() };
+            if (area.has_value()) {
+                auto viewport = viewport_size().to_type<int>();
+                if (frame_size.width() > 0 && frame_size.height() > 0 && (frame_size.width() != viewport.width() || frame_size.height() != viewport.height())) {
+                    double sx = static_cast<double>(viewport.width()) / frame_size.width();
+                    double sy = static_cast<double>(viewport.height()) / frame_size.height();
+                    region = Gfx::IntRect {
+                        static_cast<int>(round(area->x() * sx)),
+                        static_cast<int>(round(area->y() * sy)),
+                        static_cast<int>(round(area->width() * sx)),
+                        static_cast<int>(round(area->height() * sy)),
+                    };
+                } else {
+                    region = Gfx::IntRect { area->x(), area->y(), area->width(), area->height() };
+                }
+            }
             take_and_save_svg_screenshot(full_page ? ScreenshotType::Full : ScreenshotType::Visible, region);
         };
     });

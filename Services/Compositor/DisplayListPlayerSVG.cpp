@@ -451,6 +451,44 @@ private:
             auto fg = TRY(read_optional_filter(default_in, depth));
             auto mode = TRY(read_value<Gfx::CompositingAndBlendingOperator>());
             auto res = next_result();
+            // Emit Porter-Duff compositing operators natively via <feComposite> rather than dropping them to normal.
+            switch (mode) {
+            case Gfx::CompositingAndBlendingOperator::Clear:
+                m_out.appendff("<feComposite in=\"{}\" in2=\"{}\" operator=\"arithmetic\" k1=\"0\" k2=\"0\" k3=\"0\" k4=\"0\" result=\"{}\"/>", fg, bg, res);
+                return res;
+            case Gfx::CompositingAndBlendingOperator::Copy:
+                m_out.appendff("<feComposite in=\"{}\" in2=\"{}\" operator=\"arithmetic\" k1=\"0\" k2=\"1\" k3=\"0\" k4=\"0\" result=\"{}\"/>", fg, bg, res);
+                return res;
+            case Gfx::CompositingAndBlendingOperator::SourceOver:
+                m_out.appendff("<feComposite in=\"{}\" in2=\"{}\" operator=\"over\" result=\"{}\"/>", fg, bg, res);
+                return res;
+            case Gfx::CompositingAndBlendingOperator::SourceIn:
+                m_out.appendff("<feComposite in=\"{}\" in2=\"{}\" operator=\"in\" result=\"{}\"/>", fg, bg, res);
+                return res;
+            case Gfx::CompositingAndBlendingOperator::SourceOut:
+                m_out.appendff("<feComposite in=\"{}\" in2=\"{}\" operator=\"out\" result=\"{}\"/>", fg, bg, res);
+                return res;
+            case Gfx::CompositingAndBlendingOperator::SourceATop:
+                m_out.appendff("<feComposite in=\"{}\" in2=\"{}\" operator=\"atop\" result=\"{}\"/>", fg, bg, res);
+                return res;
+            case Gfx::CompositingAndBlendingOperator::DestinationOver:
+                m_out.appendff("<feComposite in=\"{}\" in2=\"{}\" operator=\"over\" result=\"{}\"/>", bg, fg, res);
+                return res;
+            case Gfx::CompositingAndBlendingOperator::DestinationIn:
+                m_out.appendff("<feComposite in=\"{}\" in2=\"{}\" operator=\"in\" result=\"{}\"/>", bg, fg, res);
+                return res;
+            case Gfx::CompositingAndBlendingOperator::DestinationOut:
+                m_out.appendff("<feComposite in=\"{}\" in2=\"{}\" operator=\"out\" result=\"{}\"/>", bg, fg, res);
+                return res;
+            case Gfx::CompositingAndBlendingOperator::DestinationATop:
+                m_out.appendff("<feComposite in=\"{}\" in2=\"{}\" operator=\"atop\" result=\"{}\"/>", bg, fg, res);
+                return res;
+            case Gfx::CompositingAndBlendingOperator::Xor:
+                m_out.appendff("<feComposite in=\"{}\" in2=\"{}\" operator=\"xor\" result=\"{}\"/>", fg, bg, res);
+                return res;
+            default:
+                break;
+            }
             auto mode_str = blend_mode_to_css(mode);
             if (mode_str.is_empty())
                 mode_str = "normal"sv;
@@ -853,6 +891,31 @@ String DisplayListPlayerSVG::next_id(StringView prefix)
     return MUST(String::formatted("{}{}", prefix, m_next_def_id++));
 }
 
+String DisplayListPlayerSVG::intern_def(StringView prefix, StringView tag, StringView body_after_id)
+{
+    if (m_exceeded_output_limit)
+        return next_id(prefix);
+
+    // Security: Bound the deduplication table's memory so huge unique paths/filters cannot double peak memory usage.
+    constexpr size_t maximum_dedup_def_bytes = 4096;
+    constexpr size_t maximum_dedup_def_entries = 4096;
+    bool should_cache = body_after_id.length() <= maximum_dedup_def_bytes;
+    Optional<String> key;
+    if (should_cache) {
+        key = MUST(String::formatted("<{}{}", tag, body_after_id));
+        if (auto existing = m_dedup_defs.get(*key); existing.has_value())
+            return *existing;
+    }
+
+    auto id = next_id(prefix);
+    if (!check_output_budget(tag.length() + id.bytes().size() + body_after_id.length() + 8))
+        return id;
+    m_defs.appendff("<{} id=\"{}\"{}", tag, id, body_after_id);
+    if (key.has_value() && m_dedup_defs.size() < maximum_dedup_def_entries)
+        m_dedup_defs.set(key.release_value(), id);
+    return id;
+}
+
 void DisplayListPlayerSVG::push_state_copy()
 {
     auto copy = current_state();
@@ -917,45 +980,45 @@ ReadonlySpan<float> DisplayListPlayerSVG::gradient_positions(DisplayListGradient
 
 String DisplayListPlayerSVG::define_clip_path_rect(Gfx::FloatRect const& rect, Gfx::CornerRadii const& radii, Gfx::FloatMatrix4x4 const& matrix)
 {
-    auto id = next_id("cp"sv);
-    m_defs.appendff("<clipPath id=\"{}\">", id);
+    StringBuilder body;
+    body.append('>');
     if (radii.has_any_radius()) {
         StringBuilder path;
         append_rounded_rect_path(path, rect, radii);
-        m_defs.appendff("<path d=\"{}\"", path.string_view());
-        append_transform_attr(m_defs, matrix);
-        m_defs.append("/>"sv);
+        body.appendff("<path d=\"{}\"", path.string_view());
+        append_transform_attr(body, matrix);
+        body.append("/>"sv);
     } else {
-        m_defs.appendff("<rect x=\"{:.2f}\" y=\"{:.2f}\" width=\"{:.2f}\" height=\"{:.2f}\"",
+        body.appendff("<rect x=\"{:.2f}\" y=\"{:.2f}\" width=\"{:.2f}\" height=\"{:.2f}\"",
             rect.x(), rect.y(), max(0.0f, rect.width()), max(0.0f, rect.height()));
-        append_transform_attr(m_defs, matrix);
-        m_defs.append("/>"sv);
+        append_transform_attr(body, matrix);
+        body.append("/>"sv);
     }
-    m_defs.append("</clipPath>"sv);
-    return id;
+    body.append("</clipPath>"sv);
+    return intern_def("cp"sv, "clipPath"sv, body.string_view());
 }
 
 String DisplayListPlayerSVG::define_clip_path_data(StringView path_d, Gfx::WindingRule winding_rule, Gfx::FloatMatrix4x4 const& matrix)
 {
-    auto id = next_id("cp"sv);
-    m_defs.appendff("<clipPath id=\"{}\"><path d=\"{}\"", id, path_d);
+    StringBuilder body;
+    body.appendff("><path d=\"{}\"", path_d);
     if (winding_rule == Gfx::WindingRule::EvenOdd)
-        m_defs.append(" clip-rule=\"evenodd\""sv);
-    append_transform_attr(m_defs, matrix);
-    m_defs.append("/></clipPath>"sv);
-    return id;
+        body.append(" clip-rule=\"evenodd\""sv);
+    append_transform_attr(body, matrix);
+    body.append("/></clipPath>"sv);
+    return intern_def("cp"sv, "clipPath"sv, body.string_view());
 }
 
 String DisplayListPlayerSVG::define_difference_mask(Function<void(StringBuilder&)> const& emit_cutout)
 {
-    auto id = next_id("dm"sv);
     auto b = m_capture_rect;
-    m_defs.appendff("<mask id=\"{}\" maskUnits=\"userSpaceOnUse\" x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\">"
-                    "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" fill=\"#ffffff\"/>",
-        id, b.x(), b.y(), b.width(), b.height(), b.x(), b.y(), b.width(), b.height());
-    emit_cutout(m_defs);
-    m_defs.append("</mask>"sv);
-    return id;
+    StringBuilder body;
+    body.appendff(" maskUnits=\"userSpaceOnUse\" x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\">"
+                  "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" fill=\"#ffffff\"/>",
+        b.x(), b.y(), b.width(), b.height(), b.x(), b.y(), b.width(), b.height());
+    emit_cutout(body);
+    body.append("</mask>"sv);
+    return intern_def("dm"sv, "mask"sv, body.string_view());
 }
 
 String DisplayListPlayerSVG::define_difference_mask_rect(Gfx::FloatRect const& rect, Gfx::CornerRadii const& radii, Gfx::FloatMatrix4x4 const& matrix)
@@ -987,14 +1050,17 @@ String DisplayListPlayerSVG::define_difference_mask_path(StringView path_d, Gfx:
 
 Optional<String> DisplayListPlayerSVG::define_blur_filter_for_radius(float blur_radius)
 {
-    if (blur_radius <= 0.0f)
+    if (blur_radius <= 0.0f || !check_output_budget())
         return {};
     float sigma = blur_radius * 0.5f;
-    auto id = next_id("fl"sv);
-    m_defs.appendff("<filter id=\"{}\" x=\"-50%\" y=\"-50%\" width=\"200%\" height=\"200%\">"
-                    "<feGaussianBlur stdDeviation=\"{:.2f} {:.2f}\"/></filter>",
-        id, sigma, sigma);
-    return id;
+    // Use userSpaceOnUse spanning the capture rect (inflated for blur) so large blurs on thin elements are not clipped.
+    int pad = static_cast<int>(ceilf(sigma * 3.0f)) + 8;
+    auto b = m_capture_rect.inflated(pad * 2, pad * 2);
+    StringBuilder body;
+    body.appendff(" filterUnits=\"userSpaceOnUse\" x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\">"
+                  "<feGaussianBlur stdDeviation=\"{:.2f} {:.2f}\"/></filter>",
+        b.x(), b.y(), b.width(), b.height(), sigma, sigma);
+    return intern_def("fl"sv, "filter"sv, body.string_view());
 }
 
 Optional<String> DisplayListPlayerSVG::define_filter_from_bytes(ReadonlyBytes filter_bytes)
@@ -1014,10 +1080,13 @@ Optional<String> DisplayListPlayerSVG::define_filter_from_bytes(ReadonlyBytes fi
     if (!final_result.has_value() || primitives.is_empty() || !check_output_budget(primitives.length()))
         return {};
 
-    auto id = next_id("fl"sv);
-    m_defs.appendff("<filter id=\"{}\" x=\"-50%\" y=\"-50%\" width=\"200%\" height=\"200%\">{}</filter>",
-        id, primitives.string_view());
-    return id;
+    // Use userSpaceOnUse spanning the capture rect (with generous padding) so filters on thin elements are not clipped.
+    static constexpr int FILTER_USER_SPACE_PADDING = 256;
+    auto b = m_capture_rect.inflated(FILTER_USER_SPACE_PADDING * 2, FILTER_USER_SPACE_PADDING * 2);
+    StringBuilder body;
+    body.appendff(" filterUnits=\"userSpaceOnUse\" x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\">{}</filter>",
+        b.x(), b.y(), b.width(), b.height(), primitives.string_view());
+    return intern_def("fl"sv, "filter"sv, body.string_view());
 }
 
 Optional<String> DisplayListPlayerSVG::encode_bitmap_data_uri(Gfx::Bitmap const& bitmap)
@@ -1647,13 +1716,14 @@ void DisplayListPlayerSVG::play_command(PaintLinearGradient const& command)
     auto start = rect_center.translated(0, (0.5f - command.first_stop_position) * length);
     auto end = start.translated(0, command.repeat_length * -length);
 
-    auto id = next_id("lg"sv);
-    m_defs.appendff("<linearGradient id=\"{}\" gradientUnits=\"userSpaceOnUse\" x1=\"{:.2f}\" y1=\"{:.2f}\" x2=\"{:.2f}\" y2=\"{:.2f}\" spreadMethod=\"{}\" gradientTransform=\"rotate({:.2f} {:.2f} {:.2f})\">",
-        id, start.x(), start.y(), end.x(), end.y(),
+    StringBuilder body;
+    body.appendff(" gradientUnits=\"userSpaceOnUse\" x1=\"{:.2f}\" y1=\"{:.2f}\" x2=\"{:.2f}\" y2=\"{:.2f}\" spreadMethod=\"{}\" gradientTransform=\"rotate({:.2f} {:.2f} {:.2f})\">",
+        start.x(), start.y(), end.x(), end.y(),
         command.color_stops.repeating ? "repeat"sv : "pad"sv,
         command.gradient_angle, rect_center.x(), rect_center.y());
-    append_gradient_stops(m_defs, colors, positions);
-    m_defs.append("</linearGradient>"sv);
+    append_gradient_stops(body, colors, positions);
+    body.append("</linearGradient>"sv);
+    auto id = intern_def("lg"sv, "linearGradient"sv, body.string_view());
 
     emit_filled_rect_with_url(rect, id, command.compositing_and_blending_operator);
 }
@@ -1672,16 +1742,17 @@ void DisplayListPlayerSVG::play_command(PaintRadialGradient const& command)
     float aspect_ratio = radius > 0.0f ? (size.width() / radius) : 1.0f;
     float sx = isinf(aspect_ratio) || isnan(aspect_ratio) ? 1.0f : aspect_ratio;
 
-    auto id = next_id("rg"sv);
-    m_defs.appendff("<radialGradient id=\"{}\" gradientUnits=\"userSpaceOnUse\" cx=\"{:.2f}\" cy=\"{:.2f}\" r=\"{:.2f}\" spreadMethod=\"{}\"",
-        id, center.x(), center.y(), max(0.0f, radius),
+    StringBuilder body;
+    body.appendff(" gradientUnits=\"userSpaceOnUse\" cx=\"{:.2f}\" cy=\"{:.2f}\" r=\"{:.2f}\" spreadMethod=\"{}\"",
+        center.x(), center.y(), max(0.0f, radius),
         command.color_stops.repeating ? "repeat"sv : "pad"sv);
     if (fabsf(sx - 1.0f) > 1e-4f)
-        m_defs.appendff(" gradientTransform=\"translate({:.2f} {:.2f}) scale({:.4f} 1) translate({:.2f} {:.2f})\"",
+        body.appendff(" gradientTransform=\"translate({:.2f} {:.2f}) scale({:.4f} 1) translate({:.2f} {:.2f})\"",
             center.x(), center.y(), sx, -center.x(), -center.y());
-    m_defs.append('>');
-    append_gradient_stops(m_defs, colors, positions);
-    m_defs.append("</radialGradient>"sv);
+    body.append('>');
+    append_gradient_stops(body, colors, positions);
+    body.append("</radialGradient>"sv);
+    auto id = intern_def("rg"sv, "radialGradient"sv, body.string_view());
 
     emit_filled_rect_with_url(rect, id, command.compositing_and_blending_operator);
 }
@@ -1923,19 +1994,18 @@ Optional<String> DisplayListPlayerSVG::define_paint_style(DisplayListPaintStyle 
         if (paint_style.gradient.gradient_transform.has_value())
             matrix.multiply(paint_style.gradient.gradient_transform.value());
 
-        auto id = next_id("lg"sv);
-        m_defs.appendff("<linearGradient id=\"{}\" gradientUnits=\"userSpaceOnUse\" x1=\"{:.2f}\" y1=\"{:.2f}\" x2=\"{:.2f}\" y2=\"{:.2f}\" spreadMethod=\"{}\"",
-            id,
+        StringBuilder body;
+        body.appendff(" gradientUnits=\"userSpaceOnUse\" x1=\"{:.2f}\" y1=\"{:.2f}\" x2=\"{:.2f}\" y2=\"{:.2f}\" spreadMethod=\"{}\"",
             paint_style.linear_gradient_start_point.x(), paint_style.linear_gradient_start_point.y(),
             paint_style.linear_gradient_end_point.x(), paint_style.linear_gradient_end_point.y(),
             spread_method_to_svg(paint_style.gradient.spread_method));
         if (!matrix.is_identity())
-            m_defs.appendff(" gradientTransform=\"matrix({:.4f} {:.4f} {:.4f} {:.4f} {:.2f} {:.2f})\"",
+            body.appendff(" gradientTransform=\"matrix({:.4f} {:.4f} {:.4f} {:.4f} {:.2f} {:.2f})\"",
                 matrix.a(), matrix.b(), matrix.c(), matrix.d(), matrix.e(), matrix.f());
-        m_defs.append('>');
-        append_gradient_stops(m_defs, colors, positions);
-        m_defs.append("</linearGradient>"sv);
-        return id;
+        body.append('>');
+        append_gradient_stops(body, colors, positions);
+        body.append("</linearGradient>"sv);
+        return intern_def("lg"sv, "linearGradient"sv, body.string_view());
     }
     case DisplayListPaintStyleType::RadialGradient: {
         auto colors = gradient_colors(paint_style.gradient.color_stops);
@@ -1948,19 +2018,18 @@ Optional<String> DisplayListPlayerSVG::define_paint_style(DisplayListPaintStyle 
         if (paint_style.gradient.gradient_transform.has_value())
             matrix.multiply(paint_style.gradient.gradient_transform.value());
 
-        auto id = next_id("rg"sv);
-        m_defs.appendff("<radialGradient id=\"{}\" gradientUnits=\"userSpaceOnUse\" fx=\"{:.2f}\" fy=\"{:.2f}\" fr=\"{:.2f}\" cx=\"{:.2f}\" cy=\"{:.2f}\" r=\"{:.2f}\" spreadMethod=\"{}\"",
-            id,
+        StringBuilder body;
+        body.appendff(" gradientUnits=\"userSpaceOnUse\" fx=\"{:.2f}\" fy=\"{:.2f}\" fr=\"{:.2f}\" cx=\"{:.2f}\" cy=\"{:.2f}\" r=\"{:.2f}\" spreadMethod=\"{}\"",
             paint_style.radial_gradient_start_center.x(), paint_style.radial_gradient_start_center.y(), max(0.0f, paint_style.radial_gradient_start_radius),
             paint_style.radial_gradient_end_center.x(), paint_style.radial_gradient_end_center.y(), max(0.0f, paint_style.radial_gradient_end_radius),
             spread_method_to_svg(paint_style.gradient.spread_method));
         if (!matrix.is_identity())
-            m_defs.appendff(" gradientTransform=\"matrix({:.4f} {:.4f} {:.4f} {:.4f} {:.2f} {:.2f})\"",
+            body.appendff(" gradientTransform=\"matrix({:.4f} {:.4f} {:.4f} {:.4f} {:.2f} {:.2f})\"",
                 matrix.a(), matrix.b(), matrix.c(), matrix.d(), matrix.e(), matrix.f());
-        m_defs.append('>');
-        append_gradient_stops(m_defs, colors, positions);
-        m_defs.append("</radialGradient>"sv);
-        return id;
+        body.append('>');
+        append_gradient_stops(body, colors, positions);
+        body.append("</radialGradient>"sv);
+        return intern_def("rg"sv, "radialGradient"sv, body.string_view());
     }
     case DisplayListPaintStyleType::Pattern: {
         auto captured = exchange(m_tile_svg_for_next_command, {});
@@ -2316,7 +2385,7 @@ void DisplayListPlayerSVG::pop()
 void DisplayListPlayerSVG::push_device_space_plane_clip(ReadonlySpan<Gfx::FloatVector3> polygon_vertices)
 {
     push_state_copy();
-    if (polygon_vertices.is_empty())
+    if (polygon_vertices.is_empty() || !check_output_budget())
         return;
 
     StringBuilder path;

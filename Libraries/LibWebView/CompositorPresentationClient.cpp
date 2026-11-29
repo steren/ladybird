@@ -86,11 +86,11 @@ void CompositorPresentationClient::take_frame_snapshot(Web::CompositorContextId 
     async_take_frame_snapshot(context_id, request_id);
 }
 
-void CompositorPresentationClient::take_svg_screenshot(Web::CompositorContextId context_id, Gfx::IntRect capture_rect, double device_pixel_ratio, SVGScreenshotCallback callback)
+void CompositorPresentationClient::take_svg_screenshot(Web::CompositorContextId context_id, Gfx::IntRect capture_rect, double device_pixel_ratio, bool full_page, SVGScreenshotCallback callback)
 {
     auto request_id = m_next_frame_snapshot_request_id++;
     m_pending_svg_screenshots.set(request_id, move(callback));
-    async_take_svg_screenshot(context_id, request_id, capture_rect, device_pixel_ratio);
+    async_take_svg_screenshot(context_id, request_id, capture_rect, device_pixel_ratio, full_page);
 }
 
 void CompositorPresentationClient::fail_pending_frame_snapshots()

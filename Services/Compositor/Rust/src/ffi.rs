@@ -235,8 +235,9 @@ pub extern "C" fn compositor_core_paint_svg_screenshot(
     core: &CompositorCore,
     context_id: u64,
     now_nanoseconds: i64,
+    full_page: bool,
 ) -> bool {
-    core.paint_svg_screenshot(CompositorContextId(context_id), time(now_nanoseconds))
+    core.paint_svg_screenshot(CompositorContextId(context_id), time(now_nanoseconds), full_page)
 }
 
 /// The surface that holds the frame on screen as a whole, with one reference that the caller takes over, and the size

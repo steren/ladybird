@@ -57,7 +57,7 @@ public:
 
     // Answers false for a context with nothing to paint yet.
     bool paint_screenshot(Web::CompositorContextId, Gfx::PaintingSurface&);
-    bool paint_svg_screenshot(Web::CompositorContextId);
+    bool paint_svg_screenshot(Web::CompositorContextId, bool full_page);
     struct PresentedFrame {
         NonnullRefPtr<Gfx::PaintingSurface> surface;
         Gfx::IntSize frame_size;
