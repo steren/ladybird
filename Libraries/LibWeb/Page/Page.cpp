@@ -314,14 +314,14 @@ void Page::navigable_document_destroyed(Badge<DOM::Document>, HTML::LocalNavigab
 
 void Page::queue_screenshot_task(Optional<UniqueNodeID> node_id)
 {
-    m_screenshot_tasks.enqueue({ .node_id = node_id, .is_svg = false, .svg_full_page = false, .svg_region = {} });
+    m_screenshot_tasks.enqueue(RasterScreenshotTask { .node_id = node_id });
     local_traversable()->set_needs_repaint();
     client().request_frame();
 }
 
 void Page::queue_svg_screenshot_task(bool full_page, Optional<Gfx::IntRect> region)
 {
-    m_screenshot_tasks.enqueue({ .node_id = {}, .is_svg = true, .svg_full_page = full_page, .svg_region = region });
+    m_screenshot_tasks.enqueue(SVGScreenshotTask { .full_page = full_page, .region = region });
     local_traversable()->set_needs_repaint();
     client().request_frame();
 }
@@ -335,7 +335,7 @@ void Page::process_screenshot_requests()
     auto navigable = local_traversable();
     while (!m_screenshot_tasks.is_empty()) {
         auto task = m_screenshot_tasks.dequeue();
-        if (task.is_svg) {
+        if (auto const* svg_task = task.get_pointer<SVGScreenshotTask>()) {
             if (!navigable->active_document()) {
                 client.page_did_take_svg_screenshot({});
                 continue;
@@ -350,7 +350,7 @@ void Page::process_screenshot_requests()
 
             Gfx::IntRect capture_rect;
             HTML::PaintConfig paint_config { .paint_overlay = true };
-            if (task.svg_full_page) {
+            if (svg_task->full_page) {
                 auto scrollable_overflow_rect = Painting::scrollable_overflow_rect(*layout_node);
                 if (!scrollable_overflow_rect.has_value()) {
                     client.page_did_take_svg_screenshot({});
@@ -361,7 +361,7 @@ void Page::process_screenshot_requests()
                 paint_config.canvas_fill_rect = capture_rect;
             } else {
                 auto viewport_rect = Gfx::IntRect { {}, navigable->viewport_size_in_device_pixels() };
-                capture_rect = task.svg_region.has_value() ? task.svg_region->intersected(viewport_rect) : viewport_rect;
+                capture_rect = svg_task->region.has_value() ? svg_task->region->intersected(viewport_rect) : viewport_rect;
                 paint_config.canvas_fill_rect = viewport_rect;
             }
 
@@ -375,9 +375,10 @@ void Page::process_screenshot_requests()
             });
             continue;
         }
-        if (task.node_id.has_value()) {
+        auto const& raster_task = task.get<RasterScreenshotTask>();
+        if (raster_task.node_id.has_value()) {
             auto const* layout_node = [&]() -> Layout::Node const* {
-                auto* dom_node = DOM::Node::from_unique_id(*task.node_id);
+                auto* dom_node = DOM::Node::from_unique_id(*raster_task.node_id);
                 if (!dom_node)
                     return nullptr;
                 // The screenshot reads the node's box as the page's own read of its document's render state.

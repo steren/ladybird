@@ -627,12 +627,14 @@ private:
     GC::Ref<HTML::HistoryExecutor> m_history_executor;
     GC::Ref<PictureInPicture::PictureInPictureController> m_picture_in_picture_controller;
 
-    struct ScreenshotTask {
-        Optional<UniqueNodeID> node_id;
-        bool is_svg { false };
-        bool svg_full_page { false };
-        Optional<Gfx::IntRect> svg_region;
+    struct RasterScreenshotTask {
+        Optional<UniqueNodeID> node_id {};
     };
+    struct SVGScreenshotTask {
+        bool full_page { false };
+        Optional<Gfx::IntRect> region {};
+    };
+    using ScreenshotTask = Variant<RasterScreenshotTask, SVGScreenshotTask>;
     Queue<ScreenshotTask> m_screenshot_tasks;
 
     bool m_is_scripting_enabled { true };

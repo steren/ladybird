@@ -263,12 +263,14 @@ CompositorConnection::~CompositorConnection()
 struct ScreenshotRequestForPaintThread {
     AK_ALLOC_WITH_KMALLOC;
 
+    struct SVGTarget {
+        Gfx::IntRect capture_rect;
+        double device_pixel_ratio { 1.0 };
+    };
+
     Web::CompositorContextId context_id;
     Compositing::ScreenshotRequestId request_id;
-    Gfx::ShareableBitmap target;
-    bool is_svg { false };
-    Gfx::IntRect svg_capture_rect {};
-    double svg_device_pixel_ratio { 1.0 };
+    Variant<Gfx::ShareableBitmap, SVGTarget> target;
 };
 
 void CompositorConnection::hand_poster_to_paint_thread()
@@ -739,9 +741,6 @@ void CompositorConnection::request_screenshot(Web::CompositorContextId context_i
         .context_id = context_id,
         .request_id = request_id,
         .target = move(shareable_bitmap),
-        .is_svg = false,
-        .svg_capture_rect = {},
-        .svg_device_pixel_ratio = 1.0,
     });
 }
 
@@ -758,10 +757,7 @@ void CompositorConnection::request_svg_screenshot(Web::CompositorContextId conte
     paint_stage_request_screenshot(new ScreenshotRequestForPaintThread {
         .context_id = context_id,
         .request_id = request_id,
-        .target = {},
-        .is_svg = true,
-        .svg_capture_rect = capture_rect,
-        .svg_device_pixel_ratio = device_pixel_ratio,
+        .target = ScreenshotRequestForPaintThread::SVGTarget { capture_rect, device_pixel_ratio },
     });
 }
 
@@ -1035,9 +1031,13 @@ extern "C" WEB_API bool web_compositor_connection_register_image_frames(Web::Com
 extern "C" WEB_API bool web_compositor_post_screenshot_request(void* poster, void* request_pointer)
 {
     auto request = adopt_own(*static_cast<Web::Compositor::ScreenshotRequestForPaintThread*>(request_pointer));
-    auto encoded_message = request->is_svg
-        ? MUST(Messages::CompositorWebContentServer::RequestSvgScreenshot::static_encode(request->context_id, request->request_id, request->svg_capture_rect, request->svg_device_pixel_ratio))
-        : MUST(Messages::CompositorWebContentServer::RequestScreenshot::static_encode(request->context_id, request->request_id, request->target));
+    auto encoded_message = request->target.visit(
+        [&](Gfx::ShareableBitmap const& bitmap) {
+            return MUST(Messages::CompositorWebContentServer::RequestScreenshot::static_encode(request->context_id, request->request_id, bitmap));
+        },
+        [&](Web::Compositor::ScreenshotRequestForPaintThread::SVGTarget const& svg) {
+            return MUST(Messages::CompositorWebContentServer::RequestSvgScreenshot::static_encode(request->context_id, request->request_id, svg.capture_rect, svg.device_pixel_ratio));
+        });
     return static_cast<IPC::ThreadSafeMessagePoster*>(poster)->try_post(encoded_message);
 }
 

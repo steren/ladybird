@@ -196,9 +196,9 @@ void ScreenshotSelectionOverlay::select(QRect area)
         qRound(area.height() * scale_y),
     };
     auto selected_frame_area = frame_area.intersected(m_frame.rect());
-    if (m_format == Format::SVG && on_svg_area_selected) {
+    if (m_format == Format::SVG && on_svg_requested) {
         dismiss();
-        on_svg_area_selected(selected_frame_area);
+        on_svg_requested(false, selected_frame_area);
         return;
     }
     finish(m_frame.copy(selected_frame_area));
@@ -206,9 +206,9 @@ void ScreenshotSelectionOverlay::select(QRect area)
 
 void ScreenshotSelectionOverlay::use_whole_frame()
 {
-    if (m_format == Format::SVG && on_svg_visible_page_requested) {
+    if (m_format == Format::SVG && on_svg_requested) {
         dismiss();
-        on_svg_visible_page_requested();
+        on_svg_requested(false, {});
         return;
     }
     finish(m_frame);
@@ -218,8 +218,8 @@ void ScreenshotSelectionOverlay::use_full_page()
 {
     auto format = m_format;
     dismiss();
-    if (format == Format::SVG && on_svg_full_page_requested) {
-        on_svg_full_page_requested();
+    if (format == Format::SVG && on_svg_requested) {
+        on_svg_requested(true, {});
         return;
     }
     if (on_full_page_requested)

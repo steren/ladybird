@@ -7486,10 +7486,62 @@ bool LocalNavigable::paint_next_frame_if_needed(DOM::UpdateLayoutReason layout_r
 
 void LocalNavigable::render_screenshot(NonnullRefPtr<Gfx::Bitmap> target, PaintConfig paint_config, Function<void(Compositor::ScreenshotResult)>&& callback)
 {
+    paint_config.records_whole_document = true;
+    prepare_and_commit_subtree_for_screenshot(paint_config, [target = move(target), callback = move(callback)](LocalNavigable* navigable) mutable {
+        if (!navigable) {
+            callback(Compositor::ScreenshotResult::Failed);
+            return;
+        }
+        navigable->compositor_context().request_screenshot(move(target), move(callback));
+    });
+}
+
+void LocalNavigable::render_svg_screenshot(Gfx::IntRect capture_rect, double device_pixel_ratio, PaintConfig paint_config, Function<void(Optional<Core::AnonymousBuffer>)>&& callback)
+{
+    prepare_and_commit_subtree_for_screenshot(paint_config, [capture_rect, device_pixel_ratio, callback = move(callback)](LocalNavigable* navigable) mutable {
+        if (!navigable) {
+            callback({});
+            return;
+        }
+        navigable->compositor_context().request_svg_screenshot(capture_rect, device_pixel_ratio, move(callback));
+    });
+}
+
+void LocalNavigable::prepare_and_commit_subtree_for_screenshot(PaintConfig paint_config, Function<void(LocalNavigable*)>&& on_committed)
+{
     if (!has_compositor_context()) {
-        callback(Compositor::ScreenshotResult::Failed);
+        on_committed(nullptr);
         return;
     }
+
+    auto commit_and_notify = [paint_config, on_committed = move(on_committed)](LocalNavigable* self) mutable {
+        if (!self || self->has_been_destroyed() || !self->has_compositor_context()) {
+            on_committed(nullptr);
+            return;
+        }
+
+        // The compositor composes the display lists this process last published for the navigables of the subtree. A
+        // descendant that has not painted since it changed, such as one whose document has just loaded, would be missing
+        // from the screenshot, so paint it first as the rendering update would, after preparing the canvases.
+        // NB: The wait for the remote descendants lets tasks run, and one can change the document after the layout that
+        //     the screenshot was asked for with, so it's laid out again before it's painted.
+        if (auto document = self->active_document())
+            document->update_layout(DOM::UpdateLayoutReason::ProcessScreenshot);
+        self->page().prepare_canvas_contexts_for_compositing();
+        auto navigables = self->hosted_inclusive_descendant_navigables();
+        for (auto& navigable : navigables.in_reverse()) {
+            if (navigable.ptr() != self)
+                navigable->paint_next_frame_if_needed(DOM::UpdateLayoutReason::ProcessScreenshot);
+        }
+
+        if (!self->commit_frame(paint_config)) {
+            on_committed(nullptr);
+            return;
+        }
+        // The screenshot is of what the compositor composes, so every frame committed before it is presented first.
+        main_thread_event_loop().take_committed_frames_in();
+        on_committed(self);
+    };
 
     // The compositor composes the display lists that the processes hosting the subtree's remote descendants last
     // published as well, so it has those processes paint their documents first, as this process does its own below.
@@ -7497,84 +7549,12 @@ void LocalNavigable::render_screenshot(NonnullRefPtr<Gfx::Bitmap> target, PaintC
         return is<RemoteNavigable>(*navigable);
     });
     if (!has_remote_descendant) {
-        render_screenshot_of_painted_subtree(move(target), paint_config, move(callback));
+        commit_and_notify(this);
         return;
     }
-    compositor_context().prepare_remote_descendants_for_screenshot([weak_this = GC::Weak { *this }, target = move(target), paint_config, callback = move(callback)]() mutable {
-        if (!weak_this || weak_this->has_been_destroyed() || !weak_this->has_compositor_context()) {
-            callback(Compositor::ScreenshotResult::Failed);
-            return;
-        }
-        weak_this->render_screenshot_of_painted_subtree(move(target), paint_config, move(callback));
+    compositor_context().prepare_remote_descendants_for_screenshot([weak_this = GC::Weak { *this }, commit_and_notify = move(commit_and_notify)]() mutable {
+        commit_and_notify(weak_this ? weak_this.ptr().ptr() : nullptr);
     });
-}
-
-void LocalNavigable::render_screenshot_of_painted_subtree(NonnullRefPtr<Gfx::Bitmap> target, PaintConfig paint_config, Function<void(Compositor::ScreenshotResult)>&& callback)
-{
-    // The compositor composes the display lists this process last published for the navigables of the subtree. A
-    // descendant that has not painted since it changed, such as one whose document has just loaded, would be missing
-    // from the screenshot, so paint it first as the rendering update would, after preparing the canvases.
-    // NB: The wait for the remote descendants lets tasks run, and one can change the document after the layout that
-    //     the screenshot was asked for with, so it's laid out again before it's painted.
-    if (auto document = active_document())
-        document->update_layout(DOM::UpdateLayoutReason::ProcessScreenshot);
-    page().prepare_canvas_contexts_for_compositing();
-    auto navigables = hosted_inclusive_descendant_navigables();
-    for (auto& navigable : navigables.in_reverse()) {
-        if (navigable.ptr() != this)
-            navigable->paint_next_frame_if_needed(DOM::UpdateLayoutReason::ProcessScreenshot);
-    }
-
-    paint_config.records_whole_document = true;
-    if (!commit_frame(paint_config)) {
-        callback(Compositor::ScreenshotResult::Failed);
-        return;
-    }
-    // The screenshot is of what the compositor composes, so every frame committed before it is presented first.
-    main_thread_event_loop().take_committed_frames_in();
-    compositor_context().request_screenshot(move(target), move(callback));
-}
-
-void LocalNavigable::render_svg_screenshot(Gfx::IntRect capture_rect, double device_pixel_ratio, PaintConfig paint_config, Function<void(Optional<Core::AnonymousBuffer>)>&& callback)
-{
-    if (!has_compositor_context()) {
-        callback({});
-        return;
-    }
-
-    auto has_remote_descendant = any_of(active_document_inclusive_descendant_navigables(), [](auto const& navigable) {
-        return is<RemoteNavigable>(*navigable);
-    });
-    if (!has_remote_descendant) {
-        render_svg_screenshot_of_painted_subtree(capture_rect, device_pixel_ratio, paint_config, move(callback));
-        return;
-    }
-    compositor_context().prepare_remote_descendants_for_screenshot([weak_this = GC::Weak { *this }, capture_rect, device_pixel_ratio, paint_config, callback = move(callback)]() mutable {
-        if (!weak_this || weak_this->has_been_destroyed() || !weak_this->has_compositor_context()) {
-            callback({});
-            return;
-        }
-        weak_this->render_svg_screenshot_of_painted_subtree(capture_rect, device_pixel_ratio, paint_config, move(callback));
-    });
-}
-
-void LocalNavigable::render_svg_screenshot_of_painted_subtree(Gfx::IntRect capture_rect, double device_pixel_ratio, PaintConfig paint_config, Function<void(Optional<Core::AnonymousBuffer>)>&& callback)
-{
-    if (auto document = active_document())
-        document->update_layout(DOM::UpdateLayoutReason::ProcessScreenshot);
-    page().prepare_canvas_contexts_for_compositing();
-    auto navigables = hosted_inclusive_descendant_navigables();
-    for (auto& navigable : navigables.in_reverse()) {
-        if (navigable.ptr() != this)
-            navigable->paint_next_frame_if_needed(DOM::UpdateLayoutReason::ProcessScreenshot);
-    }
-
-    if (!commit_frame(paint_config)) {
-        callback({});
-        return;
-    }
-    main_thread_event_loop().take_committed_frames_in();
-    compositor_context().request_svg_screenshot(capture_rect, device_pixel_ratio, move(callback));
 }
 
 void LocalNavigable::abort_in_flight_smooth_scrolls(Web::AsyncScrollNodeStableID stable_node_id)

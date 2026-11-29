@@ -47,6 +47,17 @@ static String format_hex_color(Gfx::Color color)
     return MUST(String::formatted("#{:02x}{:02x}{:02x}", color.red(), color.green(), color.blue()));
 }
 
+static void append_gradient_stops(StringBuilder& defs, ReadonlySpan<Color> colors, ReadonlySpan<float> positions)
+{
+    for (size_t i = 0; i < colors.size(); ++i) {
+        float offset = i < positions.size() ? positions[i] : 0.0f;
+        defs.appendff("<stop offset=\"{:.4f}\" stop-color=\"{}\"", offset, format_hex_color(colors[i]));
+        if (colors[i].alpha() < 255)
+            defs.appendff(" stop-opacity=\"{:.4f}\"", colors[i].alpha() / 255.0f);
+        defs.append("/>"sv);
+    }
+}
+
 static StringView blend_mode_to_css(Gfx::CompositingAndBlendingOperator op)
 {
     switch (op) {
@@ -327,25 +338,32 @@ public:
         , m_stream(bytes)
         , m_out(out)
         , m_encode_image_id(move(encode_image_id))
+        , m_next_result(m_owned_next_result)
     {
     }
 
     Optional<String> write_graph()
     {
         auto result = read_filter("SourceGraphic"_string);
-        if (!result.has_value() || !m_stream.is_eof())
+        if (result.is_error() || !m_stream.is_eof())
             return {};
-        return result;
+        return result.release_value();
     }
 
 private:
-    template<typename T>
-    Optional<T> read_value()
+    SVGFilterWriter(ReadonlyBytes bytes, StringBuilder& out, Function<Optional<String>(u64)> encode_image_id, u32& next_result)
+        : m_bytes(bytes)
+        , m_stream(bytes)
+        , m_out(out)
+        , m_encode_image_id(move(encode_image_id))
+        , m_next_result(next_result)
     {
-        auto result = m_stream.read_value<T>();
-        if (result.is_error())
-            return {};
-        return result.release_value();
+    }
+
+    template<typename T>
+    ErrorOr<T> read_value()
+    {
+        return m_stream.read_value<T>();
     }
 
     String next_result()
@@ -353,29 +371,22 @@ private:
         return MUST(String::formatted("r{}", m_next_result++));
     }
 
-    Optional<String> read_optional_filter(String const& default_in)
+    ErrorOr<String> read_optional_filter(String const& default_in)
     {
-        auto has_filter = read_value<bool>();
-        if (!has_filter.has_value())
-            return {};
-        if (!*has_filter)
+        if (!TRY(read_value<bool>()))
             return default_in;
         return read_filter(default_in);
     }
 
-    Optional<ReadonlyBytes> read_optional_color_table()
+    ErrorOr<ReadonlyBytes> read_optional_color_table()
     {
-        auto present = read_value<bool>();
-        if (!present.has_value())
-            return {};
-        if (!*present)
+        if (!TRY(read_value<bool>()))
             return ReadonlyBytes {};
-        auto size = read_value<u32>();
-        if (!size.has_value() || *size != 256 || m_stream.offset() + *size > m_bytes.size())
-            return {};
-        auto table = m_bytes.slice(m_stream.offset(), *size);
-        if (m_stream.discard(*size).is_error())
-            return {};
+        auto size = TRY(read_value<u32>());
+        if (size != 256 || m_stream.offset() + size > m_bytes.size())
+            return Error::from_string_literal("Invalid filter color table");
+        auto table = m_bytes.slice(m_stream.offset(), size);
+        TRY(m_stream.discard(size));
         return table;
     }
 
@@ -390,87 +401,66 @@ private:
         m_out.appendff("\" result=\"{}\"/>", result_name);
     }
 
-    Optional<String> read_filter(String const& default_in)
+    ErrorOr<String> read_filter(String const& default_in)
     {
         using FilterOperationType = Gfx::FFI::FilterOperationType;
-        auto op = read_value<FilterOperationType>();
-        if (!op.has_value())
-            return {};
+        auto op = TRY(read_value<FilterOperationType>());
 
-        switch (*op) {
+        switch (op) {
         case FilterOperationType::Arithmetic: {
-            auto bg = read_optional_filter(default_in);
-            auto fg = read_optional_filter(default_in);
-            auto k1 = read_value<float>();
-            auto k2 = read_value<float>();
-            auto k3 = read_value<float>();
-            auto k4 = read_value<float>();
-            if (!bg.has_value() || !fg.has_value() || !k1.has_value() || !k2.has_value() || !k3.has_value() || !k4.has_value())
-                return {};
+            auto bg = TRY(read_optional_filter(default_in));
+            auto fg = TRY(read_optional_filter(default_in));
+            auto k1 = TRY(read_value<float>());
+            auto k2 = TRY(read_value<float>());
+            auto k3 = TRY(read_value<float>());
+            auto k4 = TRY(read_value<float>());
             auto res = next_result();
             m_out.appendff("<feComposite in=\"{}\" in2=\"{}\" operator=\"arithmetic\" k1=\"{:.4f}\" k2=\"{:.4f}\" k3=\"{:.4f}\" k4=\"{:.4f}\" result=\"{}\"/>",
-                *fg, *bg, *k1, *k2, *k3, *k4, res);
+                fg, bg, k1, k2, k3, k4, res);
             return res;
         }
         case FilterOperationType::Compose: {
             // Serialized as (outer, inner): inner executes first, feeding outer.
-            // Because we read sequentially from the stream, buffer outer and inner via recursion:
-            // Wait: in binary stream, outer comes BEFORE inner. Since outer may have optional inputs
-            // that refer to inner's output, capture outer's primitives into a temporary builder with a placeholder.
-            auto inner_placeholder = next_result();
+            // Buffer outer into a temporary builder using a unique sentinel so inner's primitives are emitted first.
+            auto inner_sentinel = MUST(String::formatted("__INNER_{}__", m_next_result++));
             StringBuilder outer_builder;
             String outer_result;
             {
-                SVGFilterWriter outer_sub(m_bytes.slice(m_stream.offset()), outer_builder, [this](u64 id) { return m_encode_image_id(id); });
-                outer_sub.m_next_result = m_next_result + 1000;
-                auto out_res = outer_sub.read_filter(inner_placeholder);
-                if (!out_res.has_value())
-                    return {};
-                outer_result = out_res.release_value();
-                m_next_result = outer_sub.m_next_result;
-                if (m_stream.discard(outer_sub.m_stream.offset()).is_error())
-                    return {};
+                SVGFilterWriter outer_sub(m_bytes.slice(m_stream.offset()), outer_builder, [this](u64 id) { return m_encode_image_id(id); }, m_next_result);
+                outer_result = TRY(outer_sub.read_filter(inner_sentinel));
+                TRY(m_stream.discard(outer_sub.m_stream.offset()));
             }
-            auto inner_res = read_filter(default_in);
-            if (!inner_res.has_value())
-                return {};
-            auto outer_str = MUST(outer_builder.to_string());
-            auto patched = MUST(outer_str.replace(inner_placeholder.bytes_as_string_view(), inner_res->bytes_as_string_view(), ReplaceMode::All));
+            auto inner_res = TRY(read_filter(default_in));
+            auto outer_str = TRY(outer_builder.to_string());
+            auto patched = TRY(outer_str.replace(inner_sentinel.bytes_as_string_view(), inner_res.bytes_as_string_view(), ReplaceMode::All));
             m_out.append(patched);
             return outer_result;
         }
         case FilterOperationType::Blend: {
-            auto bg = read_optional_filter(default_in);
-            auto fg = read_optional_filter(default_in);
-            auto mode = read_value<Gfx::CompositingAndBlendingOperator>();
-            if (!bg.has_value() || !fg.has_value() || !mode.has_value())
-                return {};
+            auto bg = TRY(read_optional_filter(default_in));
+            auto fg = TRY(read_optional_filter(default_in));
+            auto mode = TRY(read_value<Gfx::CompositingAndBlendingOperator>());
             auto res = next_result();
-            auto mode_str = blend_mode_to_css(*mode);
+            auto mode_str = blend_mode_to_css(mode);
             if (mode_str.is_empty())
                 mode_str = "normal"sv;
-            m_out.appendff("<feBlend in=\"{}\" in2=\"{}\" mode=\"{}\" result=\"{}\"/>", *fg, *bg, mode_str, res);
+            m_out.appendff("<feBlend in=\"{}\" in2=\"{}\" mode=\"{}\" result=\"{}\"/>", fg, bg, mode_str, res);
             return res;
         }
         case FilterOperationType::Flood: {
-            auto bgra = read_value<u32>();
-            auto opacity = read_value<float>();
-            if (!bgra.has_value() || !opacity.has_value())
-                return {};
-            auto color = Gfx::Color::from_bgra(*bgra);
-            float alpha = (color.alpha() / 255.0f) * (*opacity);
+            auto color = Gfx::Color::from_bgra(TRY(read_value<u32>()));
+            auto opacity = TRY(read_value<float>());
+            float alpha = (color.alpha() / 255.0f) * opacity;
             auto res = next_result();
             m_out.appendff("<feFlood flood-color=\"{}\" flood-opacity=\"{:.4f}\" result=\"{}\"/>", format_hex_color(color), alpha, res);
             return res;
         }
         case FilterOperationType::DisplacementMap: {
-            auto color_in = read_optional_filter(default_in);
-            auto disp_in = read_optional_filter(default_in);
-            auto scale = read_value<float>();
-            auto x_sel = read_value<Gfx::FFI::ChannelSelector>();
-            auto y_sel = read_value<Gfx::FFI::ChannelSelector>();
-            if (!color_in.has_value() || !disp_in.has_value() || !scale.has_value() || !x_sel.has_value() || !y_sel.has_value())
-                return {};
+            auto color_in = TRY(read_optional_filter(default_in));
+            auto disp_in = TRY(read_optional_filter(default_in));
+            auto scale = TRY(read_value<float>());
+            auto x_sel = TRY(read_value<Gfx::FFI::ChannelSelector>());
+            auto y_sel = TRY(read_value<Gfx::FFI::ChannelSelector>());
             auto ch = [](Gfx::FFI::ChannelSelector s) -> char {
                 switch (s) {
                 case Gfx::FFI::ChannelSelector::Red:
@@ -486,43 +476,35 @@ private:
             };
             auto res = next_result();
             m_out.appendff("<feDisplacementMap in=\"{}\" in2=\"{}\" scale=\"{:.2f}\" xChannelSelector=\"{}\" yChannelSelector=\"{}\" result=\"{}\"/>",
-                *color_in, *disp_in, *scale, ch(*x_sel), ch(*y_sel), res);
+                color_in, disp_in, scale, ch(x_sel), ch(y_sel), res);
             return res;
         }
         case FilterOperationType::DropShadow: {
-            auto dx = read_value<float>();
-            auto dy = read_value<float>();
-            auto radius = read_value<float>();
-            auto bgra = read_value<u32>();
-            auto input = read_optional_filter(default_in);
-            if (!dx.has_value() || !dy.has_value() || !radius.has_value() || !bgra.has_value() || !input.has_value())
-                return {};
-            auto color = Gfx::Color::from_bgra(*bgra);
+            auto dx = TRY(read_value<float>());
+            auto dy = TRY(read_value<float>());
+            auto radius = TRY(read_value<float>());
+            auto color = Gfx::Color::from_bgra(TRY(read_value<u32>()));
+            auto input = TRY(read_optional_filter(default_in));
             auto res = next_result();
             m_out.appendff("<feDropShadow in=\"{}\" dx=\"{:.2f}\" dy=\"{:.2f}\" stdDeviation=\"{:.2f}\" flood-color=\"{}\" flood-opacity=\"{:.4f}\" result=\"{}\"/>",
-                *input, *dx, *dy, *radius, format_hex_color(color), color.alpha() / 255.0f, res);
+                input, dx, dy, radius, format_hex_color(color), color.alpha() / 255.0f, res);
             return res;
         }
         case FilterOperationType::Blur: {
-            auto rx = read_value<float>();
-            auto ry = read_value<float>();
-            auto mirrors = read_value<bool>();
-            auto input = read_optional_filter(default_in);
-            if (!rx.has_value() || !ry.has_value() || !mirrors.has_value() || !input.has_value())
-                return {};
+            auto rx = TRY(read_value<float>());
+            auto ry = TRY(read_value<float>());
+            (void)TRY(read_value<bool>());
+            auto input = TRY(read_optional_filter(default_in));
             auto res = next_result();
-            m_out.appendff("<feGaussianBlur in=\"{}\" stdDeviation=\"{:.2f} {:.2f}\" result=\"{}\"/>", *input, *rx, *ry, res);
+            m_out.appendff("<feGaussianBlur in=\"{}\" stdDeviation=\"{:.2f} {:.2f}\" result=\"{}\"/>", input, rx, ry, res);
             return res;
         }
         case FilterOperationType::ColorFilter: {
-            auto type = read_value<Gfx::ColorFilterType>();
-            auto amount = read_value<float>();
-            auto input = read_optional_filter(default_in);
-            if (!type.has_value() || !amount.has_value() || !input.has_value())
-                return {};
-            auto a = *amount;
+            auto type = TRY(read_value<Gfx::ColorFilterType>());
+            auto a = TRY(read_value<float>());
+            auto input = TRY(read_optional_filter(default_in));
             auto res = next_result();
-            switch (*type) {
+            switch (type) {
             case Gfx::ColorFilterType::Grayscale: {
                 float m[20] = {
                     0.2126f + 0.7874f * (1 - a), 0.7152f - 0.7152f * (1 - a), 0.0722f - 0.0722f * (1 - a), 0, 0,
@@ -530,28 +512,28 @@ private:
                     0.2126f - 0.2126f * (1 - a), 0.7152f - 0.7152f * (1 - a), 0.0722f + 0.9278f * (1 - a), 0, 0,
                     0, 0, 0, 1, 0
                 };
-                emit_color_matrix(*input, res, m);
+                emit_color_matrix(input, res, m);
                 return res;
             }
             case Gfx::ColorFilterType::Brightness: {
                 float m[20] = { a, 0, 0, 0, 0, 0, a, 0, 0, 0, 0, 0, a, 0, 0, 0, 0, 0, 1, 0 };
-                emit_color_matrix(*input, res, m);
+                emit_color_matrix(input, res, m);
                 return res;
             }
             case Gfx::ColorFilterType::Contrast: {
                 float intercept = -0.5f * a + 0.5f;
                 float m[20] = { a, 0, 0, 0, intercept, 0, a, 0, 0, intercept, 0, 0, a, 0, intercept, 0, 0, 0, 1, 0 };
-                emit_color_matrix(*input, res, m);
+                emit_color_matrix(input, res, m);
                 return res;
             }
             case Gfx::ColorFilterType::Invert: {
                 float m[20] = { 1 - 2 * a, 0, 0, 0, a, 0, 1 - 2 * a, 0, 0, a, 0, 0, 1 - 2 * a, 0, a, 0, 0, 0, 1, 0 };
-                emit_color_matrix(*input, res, m);
+                emit_color_matrix(input, res, m);
                 return res;
             }
             case Gfx::ColorFilterType::Opacity: {
                 float m[20] = { 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, a, 0 };
-                emit_color_matrix(*input, res, m);
+                emit_color_matrix(input, res, m);
                 return res;
             }
             case Gfx::ColorFilterType::Sepia: {
@@ -561,42 +543,34 @@ private:
                     0.272f - 0.272f * (1 - a), 0.534f - 0.534f * (1 - a), 0.131f + 0.869f * (1 - a), 0, 0,
                     0, 0, 0, 1, 0
                 };
-                emit_color_matrix(*input, res, m);
+                emit_color_matrix(input, res, m);
                 return res;
             }
             case Gfx::ColorFilterType::Saturate: {
-                m_out.appendff("<feColorMatrix in=\"{}\" type=\"saturate\" values=\"{:.4f}\" result=\"{}\"/>", *input, a, res);
+                m_out.appendff("<feColorMatrix in=\"{}\" type=\"saturate\" values=\"{:.4f}\" result=\"{}\"/>", input, a, res);
                 return res;
             }
             default:
-                return *input;
+                return input;
             }
         }
         case FilterOperationType::ColorMatrix: {
             float m[20];
-            for (auto& entry : m) {
-                auto v = read_value<float>();
-                if (!v.has_value())
-                    return {};
-                entry = *v;
-            }
-            auto input = read_optional_filter(default_in);
-            if (!input.has_value())
-                return {};
+            for (auto& entry : m)
+                entry = TRY(read_value<float>());
+            auto input = TRY(read_optional_filter(default_in));
             auto res = next_result();
-            emit_color_matrix(*input, res, m);
+            emit_color_matrix(input, res, m);
             return res;
         }
         case FilterOperationType::ColorTable: {
-            auto a = read_optional_color_table();
-            auto r = read_optional_color_table();
-            auto g = read_optional_color_table();
-            auto b = read_optional_color_table();
-            auto input = read_optional_filter(default_in);
-            if (!a.has_value() || !r.has_value() || !g.has_value() || !b.has_value() || !input.has_value())
-                return {};
+            auto a = TRY(read_optional_color_table());
+            auto r = TRY(read_optional_color_table());
+            auto g = TRY(read_optional_color_table());
+            auto b = TRY(read_optional_color_table());
+            auto input = TRY(read_optional_filter(default_in));
             auto res = next_result();
-            m_out.appendff("<feComponentTransfer in=\"{}\" result=\"{}\">", *input, res);
+            m_out.appendff("<feComponentTransfer in=\"{}\" result=\"{}\">", input, res);
             auto emit_func = [&](StringView tag, ReadonlyBytes table) {
                 if (table.is_empty())
                     return;
@@ -608,65 +582,52 @@ private:
                 }
                 m_out.append("\"/>"sv);
             };
-            emit_func("feFuncR"sv, *r);
-            emit_func("feFuncG"sv, *g);
-            emit_func("feFuncB"sv, *b);
-            emit_func("feFuncA"sv, *a);
+            emit_func("feFuncR"sv, r);
+            emit_func("feFuncG"sv, g);
+            emit_func("feFuncB"sv, b);
+            emit_func("feFuncA"sv, a);
             m_out.append("</feComponentTransfer>"sv);
             return res;
         }
         case FilterOperationType::Saturate: {
-            auto sat = read_value<float>();
-            auto input = read_optional_filter(default_in);
-            if (!sat.has_value() || !input.has_value())
-                return {};
+            auto sat = TRY(read_value<float>());
+            auto input = TRY(read_optional_filter(default_in));
             auto res = next_result();
-            m_out.appendff("<feColorMatrix in=\"{}\" type=\"saturate\" values=\"{:.4f}\" result=\"{}\"/>", *input, *sat, res);
+            m_out.appendff("<feColorMatrix in=\"{}\" type=\"saturate\" values=\"{:.4f}\" result=\"{}\"/>", input, sat, res);
             return res;
         }
         case FilterOperationType::HueRotate: {
-            auto angle = read_value<float>();
-            auto input = read_optional_filter(default_in);
-            if (!angle.has_value() || !input.has_value())
-                return {};
+            auto angle = TRY(read_value<float>());
+            auto input = TRY(read_optional_filter(default_in));
             auto res = next_result();
-            m_out.appendff("<feColorMatrix in=\"{}\" type=\"hueRotate\" values=\"{:.2f}\" result=\"{}\"/>", *input, *angle, res);
+            m_out.appendff("<feColorMatrix in=\"{}\" type=\"hueRotate\" values=\"{:.2f}\" result=\"{}\"/>", input, angle, res);
             return res;
         }
         case FilterOperationType::Image: {
-            auto image_id = read_value<u64>();
-            auto sx = read_value<i32>();
-            auto sy = read_value<i32>();
-            auto sw = read_value<i32>();
-            auto sh = read_value<i32>();
-            auto dx = read_value<float>();
-            auto dy = read_value<float>();
-            auto dw = read_value<float>();
-            auto dh = read_value<float>();
-            auto scaling = read_value<Gfx::ScalingMode>();
-            if (!image_id.has_value() || !sx.has_value() || !sy.has_value() || !sw.has_value() || !sh.has_value()
-                || !dx.has_value() || !dy.has_value() || !dw.has_value() || !dh.has_value() || !scaling.has_value())
-                return {};
+            auto image_id = TRY(read_value<u64>());
+            (void)TRY(read_value<i32>());
+            (void)TRY(read_value<i32>());
+            (void)TRY(read_value<i32>());
+            (void)TRY(read_value<i32>());
+            auto dx = TRY(read_value<float>());
+            auto dy = TRY(read_value<float>());
+            auto dw = TRY(read_value<float>());
+            auto dh = TRY(read_value<float>());
+            (void)TRY(read_value<Gfx::ScalingMode>());
             auto res = next_result();
-            if (auto uri = m_encode_image_id(*image_id); uri.has_value()) {
+            if (auto uri = m_encode_image_id(image_id); uri.has_value()) {
                 m_out.appendff("<feImage href=\"{}\" x=\"{:.2f}\" y=\"{:.2f}\" width=\"{:.2f}\" height=\"{:.2f}\" preserveAspectRatio=\"none\" result=\"{}\"/>",
-                    *uri, *dx, *dy, *dw, *dh, res);
+                    *uri, dx, dy, dw, dh, res);
                 return res;
             }
             return default_in;
         }
         case FilterOperationType::Merge: {
-            auto count = read_value<u32>();
-            if (!count.has_value())
-                return {};
+            auto count = TRY(read_value<u32>());
             Vector<String> inputs;
-            inputs.ensure_capacity(*count);
-            for (u32 i = 0; i < *count; ++i) {
-                auto in = read_optional_filter(default_in);
-                if (!in.has_value())
-                    return {};
-                inputs.unchecked_append(in.release_value());
-            }
+            TRY(inputs.try_ensure_capacity(count));
+            for (u32 i = 0; i < count; ++i)
+                inputs.unchecked_append(TRY(read_optional_filter(default_in)));
             auto res = next_result();
             m_out.appendff("<feMerge result=\"{}\">", res);
             for (auto const& in : inputs)
@@ -675,53 +636,44 @@ private:
             return res;
         }
         case FilterOperationType::Offset: {
-            auto dx = read_value<float>();
-            auto dy = read_value<float>();
-            auto input = read_optional_filter(default_in);
-            if (!dx.has_value() || !dy.has_value() || !input.has_value())
-                return {};
+            auto dx = TRY(read_value<float>());
+            auto dy = TRY(read_value<float>());
+            auto input = TRY(read_optional_filter(default_in));
             auto res = next_result();
-            m_out.appendff("<feOffset in=\"{}\" dx=\"{:.2f}\" dy=\"{:.2f}\" result=\"{}\"/>", *input, *dx, *dy, res);
+            m_out.appendff("<feOffset in=\"{}\" dx=\"{:.2f}\" dy=\"{:.2f}\" result=\"{}\"/>", input, dx, dy, res);
             return res;
         }
         case FilterOperationType::Erode:
         case FilterOperationType::Dilate: {
-            auto rx = read_value<float>();
-            auto ry = read_value<float>();
-            auto input = read_optional_filter(default_in);
-            if (!rx.has_value() || !ry.has_value() || !input.has_value())
-                return {};
+            auto rx = TRY(read_value<float>());
+            auto ry = TRY(read_value<float>());
+            auto input = TRY(read_optional_filter(default_in));
             auto res = next_result();
-            auto op_name = *op == FilterOperationType::Erode ? "erode"sv : "dilate"sv;
-            m_out.appendff("<feMorphology in=\"{}\" operator=\"{}\" radius=\"{:.2f} {:.2f}\" result=\"{}\"/>", *input, op_name, *rx, *ry, res);
+            auto op_name = op == FilterOperationType::Erode ? "erode"sv : "dilate"sv;
+            m_out.appendff("<feMorphology in=\"{}\" operator=\"{}\" radius=\"{:.2f} {:.2f}\" result=\"{}\"/>", input, op_name, rx, ry, res);
             return res;
         }
         case FilterOperationType::Turbulence: {
-            auto type = read_value<Gfx::FFI::TurbulenceType>();
-            auto bfx = read_value<float>();
-            auto bfy = read_value<float>();
-            auto octaves = read_value<i32>();
-            auto seed = read_value<float>();
-            auto sw = read_value<i32>();
-            auto sh = read_value<i32>();
-            if (!type.has_value() || !bfx.has_value() || !bfy.has_value() || !octaves.has_value() || !seed.has_value() || !sw.has_value() || !sh.has_value())
-                return {};
+            auto type = TRY(read_value<Gfx::FFI::TurbulenceType>());
+            auto bfx = TRY(read_value<float>());
+            auto bfy = TRY(read_value<float>());
+            auto octaves = TRY(read_value<i32>());
+            auto seed = TRY(read_value<float>());
+            (void)TRY(read_value<i32>());
+            (void)TRY(read_value<i32>());
             auto res = next_result();
-            auto type_str = *type == Gfx::FFI::TurbulenceType::FractalNoise ? "fractalNoise"sv : "turbulence"sv;
+            auto type_str = type == Gfx::FFI::TurbulenceType::FractalNoise ? "fractalNoise"sv : "turbulence"sv;
             m_out.appendff("<feTurbulence type=\"{}\" baseFrequency=\"{:.4f} {:.4f}\" numOctaves=\"{}\" seed=\"{:.2f}\" result=\"{}\"/>",
-                type_str, *bfx, *bfy, *octaves, *seed, res);
+                type_str, bfx, bfy, octaves, seed, res);
             return res;
         }
         case FilterOperationType::ColorSpaceConversion: {
-            auto src = read_value<Gfx::InterpolationColorSpace>();
-            auto dst = read_value<Gfx::InterpolationColorSpace>();
-            auto input = read_optional_filter(default_in);
-            if (!src.has_value() || !dst.has_value() || !input.has_value())
-                return {};
-            return input;
+            (void)TRY(read_value<Gfx::InterpolationColorSpace>());
+            (void)TRY(read_value<Gfx::InterpolationColorSpace>());
+            return read_optional_filter(default_in);
         }
         default:
-            return {};
+            return Error::from_string_literal("Unsupported filter operation");
         }
     }
 
@@ -729,7 +681,8 @@ private:
     FixedMemoryStream m_stream;
     StringBuilder& m_out;
     Function<Optional<String>(u64)> m_encode_image_id;
-    u32 m_next_result { 1 };
+    u32 m_owned_next_result { 1 };
+    u32& m_next_result;
 };
 
 } // namespace
@@ -801,32 +754,6 @@ void DisplayListPlayerSVG::end_painting()
 {
     VERIFY(!m_resource_stack.is_empty());
     m_resource_stack.take_last();
-}
-
-void DisplayListPlayerSVG::begin_nested_context(Gfx::FloatRect destination_rect, Gfx::FloatRect content_rect)
-{
-    push_state_copy();
-    auto clip_id = define_clip_path_rect(destination_rect, {}, current_state().ctm);
-    current_output().appendff("<g clip-path=\"url(#{})\">", clip_id);
-    current_state().open_groups += 1;
-
-    auto mapped_dest = map_rect_through_matrix(current_state().ctm, destination_rect);
-    current_state().device_clip_bounds.intersect(mapped_dest);
-
-    if (!content_rect.is_empty() && !destination_rect.is_empty()) {
-        float sx = destination_rect.width() / content_rect.width();
-        float sy = destination_rect.height() / content_rect.height();
-        Gfx::AffineTransform child_transform;
-        child_transform.translate(destination_rect.x(), destination_rect.y());
-        child_transform.scale(sx, sy);
-        child_transform.translate(-content_rect.x(), -content_rect.y());
-        current_state().ctm = current_state().ctm * child_transform.to_matrix();
-    }
-}
-
-void DisplayListPlayerSVG::end_nested_context()
-{
-    pop_state_and_close_groups();
 }
 
 ErrorOr<ByteBuffer> DisplayListPlayerSVG::finish_svg()
@@ -988,52 +915,54 @@ String DisplayListPlayerSVG::define_clip_path_data(StringView path_d, Gfx::Windi
     return id;
 }
 
-String DisplayListPlayerSVG::define_difference_mask_rect(Gfx::FloatRect const& rect, Gfx::CornerRadii const& radii, Gfx::FloatMatrix4x4 const& matrix)
+String DisplayListPlayerSVG::define_difference_mask(Function<void(StringBuilder&)> const& emit_cutout)
 {
     auto id = next_id("dm"sv);
     auto b = m_capture_rect;
-    m_defs.appendff("<mask id=\"{}\" maskUnits=\"userSpaceOnUse\" x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\">",
-        id, b.x(), b.y(), b.width(), b.height());
-    m_defs.appendff("<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" fill=\"#ffffff\"/>",
-        b.x(), b.y(), b.width(), b.height());
-    if (radii.has_any_radius()) {
-        StringBuilder path;
-        append_rounded_rect_path(path, rect, radii);
-        m_defs.appendff("<path d=\"{}\" fill=\"#000000\"", path.string_view());
-        append_transform_attr(m_defs, matrix);
-        m_defs.append("/>"sv);
-    } else {
-        m_defs.appendff("<rect x=\"{:.2f}\" y=\"{:.2f}\" width=\"{:.2f}\" height=\"{:.2f}\" fill=\"#000000\"",
-            rect.x(), rect.y(), max(0.0f, rect.width()), max(0.0f, rect.height()));
-        append_transform_attr(m_defs, matrix);
-        m_defs.append("/>"sv);
-    }
+    m_defs.appendff("<mask id=\"{}\" maskUnits=\"userSpaceOnUse\" x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\">"
+                    "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" fill=\"#ffffff\"/>",
+        id, b.x(), b.y(), b.width(), b.height(), b.x(), b.y(), b.width(), b.height());
+    emit_cutout(m_defs);
     m_defs.append("</mask>"sv);
     return id;
 }
 
-String DisplayListPlayerSVG::define_difference_mask_path(StringView path_d, Gfx::WindingRule winding_rule, Gfx::FloatMatrix4x4 const& matrix)
+String DisplayListPlayerSVG::define_difference_mask_rect(Gfx::FloatRect const& rect, Gfx::CornerRadii const& radii, Gfx::FloatMatrix4x4 const& matrix)
 {
-    auto id = next_id("dm"sv);
-    auto b = m_capture_rect;
-    m_defs.appendff("<mask id=\"{}\" maskUnits=\"userSpaceOnUse\" x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\">",
-        id, b.x(), b.y(), b.width(), b.height());
-    m_defs.appendff("<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" fill=\"#ffffff\"/>",
-        b.x(), b.y(), b.width(), b.height());
-    m_defs.appendff("<path d=\"{}\" fill=\"#000000\"", path_d);
-    if (winding_rule == Gfx::WindingRule::EvenOdd)
-        m_defs.append(" fill-rule=\"evenodd\""sv);
-    append_transform_attr(m_defs, matrix);
-    m_defs.append("/></mask>"sv);
-    return id;
+    return define_difference_mask([&](StringBuilder& defs) {
+        if (radii.has_any_radius()) {
+            StringBuilder path;
+            append_rounded_rect_path(path, rect, radii);
+            defs.appendff("<path d=\"{}\" fill=\"#000000\"", path.string_view());
+        } else {
+            defs.appendff("<rect x=\"{:.2f}\" y=\"{:.2f}\" width=\"{:.2f}\" height=\"{:.2f}\" fill=\"#000000\"",
+                rect.x(), rect.y(), max(0.0f, rect.width()), max(0.0f, rect.height()));
+        }
+        append_transform_attr(defs, matrix);
+        defs.append("/>"sv);
+    });
 }
 
-String DisplayListPlayerSVG::define_blur_filter(float sigma_x, float sigma_y)
+String DisplayListPlayerSVG::define_difference_mask_path(StringView path_d, Gfx::WindingRule winding_rule, Gfx::FloatMatrix4x4 const& matrix)
 {
+    return define_difference_mask([&](StringBuilder& defs) {
+        defs.appendff("<path d=\"{}\" fill=\"#000000\"", path_d);
+        if (winding_rule == Gfx::WindingRule::EvenOdd)
+            defs.append(" fill-rule=\"evenodd\""sv);
+        append_transform_attr(defs, matrix);
+        defs.append("/>"sv);
+    });
+}
+
+Optional<String> DisplayListPlayerSVG::define_blur_filter_for_radius(float blur_radius)
+{
+    if (blur_radius <= 0.0f)
+        return {};
+    float sigma = blur_radius * 0.5f;
     auto id = next_id("fl"sv);
     m_defs.appendff("<filter id=\"{}\" x=\"-50%\" y=\"-50%\" width=\"200%\" height=\"200%\">"
                     "<feGaussianBlur stdDeviation=\"{:.2f} {:.2f}\"/></filter>",
-        id, max(0.0f, sigma_x), max(0.0f, sigma_y));
+        id, sigma, sigma);
     return id;
 }
 
@@ -1077,7 +1006,8 @@ Optional<DisplayListPlayerSVG::ImageDef> DisplayListPlayerSVG::ensure_image_def(
 {
     if (!resources().image_frames)
         return {};
-    if (auto existing = m_image_defs.get(frame_id.value()); existing.has_value())
+    ImageDefKey key { reinterpret_cast<FlatPtr>(resources().image_frames), frame_id.value() };
+    if (auto existing = m_image_defs.get(key); existing.has_value())
         return *existing;
 
     auto const& frame = image_frame(frame_id).frame();
@@ -1090,7 +1020,7 @@ Optional<DisplayListPlayerSVG::ImageDef> DisplayListPlayerSVG::ensure_image_def(
     m_defs.appendff("<image id=\"{}\" width=\"{}\" height=\"{}\" preserveAspectRatio=\"none\" href=\"{}\"/>",
         id, frame.width(), frame.height(), *data_uri);
     ImageDef def { id, frame.width(), frame.height() };
-    m_image_defs.set(frame_id.value(), def);
+    m_image_defs.set(key, def);
     return def;
 }
 
@@ -1124,9 +1054,63 @@ void DisplayListPlayerSVG::emit_bitmap_image(Gfx::Bitmap const& bitmap, Gfx::Flo
     out.append("/>"sv);
 }
 
-Optional<String> DisplayListPlayerSVG::ensure_glyph_path_def(Gfx::Font const& gfx_font, FontResourceId font_id, float scale, u32 glyph_id)
+void DisplayListPlayerSVG::emit_painting_surface(Gfx::PaintingSurface const& painting_surface, Gfx::IntRect const& src_rect, Gfx::FloatRect const& dst_rect)
 {
-    GlyphDefKey key { font_id.value(), bit_cast<u32>(scale), glyph_id };
+    if (dst_rect.is_empty() || src_rect.is_empty())
+        return;
+    auto clamped = src_rect.intersected(painting_surface.rect());
+    if (clamped.is_empty())
+        return;
+    auto bitmap_or_error = Gfx::Bitmap::create(Gfx::BitmapFormat::BGRA8888, Gfx::AlphaType::Premultiplied, clamped.size());
+    if (bitmap_or_error.is_error())
+        return;
+    auto bitmap = bitmap_or_error.release_value();
+    painting_surface.read_into_bitmap(*bitmap, clamped.location());
+    emit_bitmap_image(*bitmap, dst_rect, {}, Gfx::CompositingAndBlendingOperator::Normal);
+}
+
+void DisplayListPlayerSVG::emit_filled_rect_with_url(Gfx::FloatRect const& rect, StringView url_id, Gfx::CompositingAndBlendingOperator blend_mode)
+{
+    if (rect.is_empty())
+        return;
+    auto& out = current_output();
+    out.appendff("<rect x=\"{:.2f}\" y=\"{:.2f}\" width=\"{:.2f}\" height=\"{:.2f}\" fill=\"url(#{})\"",
+        rect.x(), rect.y(), rect.width(), rect.height(), url_id);
+    append_current_transform_attr(out);
+    append_blend_style_attr(out, blend_mode);
+    out.append("/>"sv);
+}
+
+void DisplayListPlayerSVG::emit_buffered_group(BufferedGroup&& group)
+{
+    Optional<String> mask_id;
+    if (group.has_mask && !group.mask_buffer.is_empty()) {
+        mask_id = next_id("mk"sv);
+        auto b = m_capture_rect;
+        m_defs.appendff("<mask id=\"{}\" maskUnits=\"userSpaceOnUse\" x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" style=\"mask-type:{}\">{}</mask>",
+            *mask_id, b.x(), b.y(), b.width(), b.height(),
+            group.mask_kind == Gfx::MaskKind::Luminance ? "luminance"sv : "alpha"sv,
+            group.mask_buffer.string_view());
+    }
+
+    auto clip_id = define_clip_path_rect(group.clip_rect, {}, group.entry_ctm);
+    auto& out = current_output();
+    out.appendff("<g clip-path=\"url(#{})\"", clip_id);
+    if (group.opacity < 1.0f)
+        out.appendff(" opacity=\"{:.4f}\"", group.opacity);
+    if (group.filter_id.has_value())
+        out.appendff(" filter=\"url(#{})\"", *group.filter_id);
+    if (mask_id.has_value())
+        out.appendff(" mask=\"url(#{})\"", *mask_id);
+    append_blend_style_attr(out, group.blend_mode);
+    out.append('>');
+    out.append(group.content_buffer.string_view());
+    out.append("</g>"sv);
+}
+
+Optional<String> DisplayListPlayerSVG::ensure_glyph_path_def(Gfx::Font const& gfx_font, float scale, u32 glyph_id)
+{
+    GlyphDefKey key { gfx_font.id(), bit_cast<u32>(scale), glyph_id };
     if (auto cached = m_glyph_defs.get(key); cached.has_value())
         return *cached;
 
@@ -1255,7 +1239,7 @@ void DisplayListPlayerSVG::play_command(DrawGlyphRun const& command)
 
     StringBuilder uses;
     for (auto const& glyph : glyphs) {
-        auto def_id = ensure_glyph_path_def(gfx_font, command.font_id, command.scale, glyph.glyph_id);
+        auto def_id = ensure_glyph_path_def(gfx_font, command.scale, glyph.glyph_id);
         if (!def_id.has_value()) {
             fallback_glyphs.append(glyph);
             continue;
@@ -1372,52 +1356,28 @@ void DisplayListPlayerSVG::draw_composited_context(RustFFI::CompositedContextDra
 {
     // Fallback when a nested context could not be replayed directly in vector mode.
     auto* painting_surface = static_cast<Gfx::PaintingSurface*>(command.surface);
-    if (!painting_surface || command.dst_rect.is_empty() || command.src_rect.is_empty())
+    if (!painting_surface)
         return;
-
-    auto src_int = Gfx::enclosing_int_rect(command.src_rect).intersected(painting_surface->rect());
-    if (src_int.is_empty())
-        return;
-    auto bitmap_or_error = Gfx::Bitmap::create(Gfx::BitmapFormat::BGRA8888, Gfx::AlphaType::Premultiplied, src_int.size());
-    if (bitmap_or_error.is_error())
-        return;
-    auto bitmap = bitmap_or_error.release_value();
-    painting_surface->read_into_bitmap(*bitmap, src_int.location());
-    emit_bitmap_image(*bitmap, command.dst_rect, {}, Gfx::CompositingAndBlendingOperator::Normal);
+    emit_painting_surface(*painting_surface, Gfx::enclosing_int_rect(command.src_rect), command.dst_rect);
 }
 
 void DisplayListPlayerSVG::draw_surface(RustFFI::SurfaceDraw const& draw)
 {
     auto* painting_surface = static_cast<Gfx::PaintingSurface*>(draw.surface);
-    if (!painting_surface || draw.target_rect.is_empty() || draw.source_rect.is_empty())
+    if (!painting_surface)
         return;
-
-    auto src_int = draw.source_rect.intersected(painting_surface->rect());
-    if (src_int.is_empty())
-        return;
-    auto bitmap_or_error = Gfx::Bitmap::create(Gfx::BitmapFormat::BGRA8888, Gfx::AlphaType::Premultiplied, src_int.size());
-    if (bitmap_or_error.is_error())
-        return;
-    auto bitmap = bitmap_or_error.release_value();
-    painting_surface->read_into_bitmap(*bitmap, src_int.location());
-    emit_bitmap_image(*bitmap, draw.target_rect.to_type<float>(), {}, Gfx::CompositingAndBlendingOperator::Normal);
+    emit_painting_surface(*painting_surface, draw.source_rect, draw.target_rect.to_type<float>());
 }
 
 void DisplayListPlayerSVG::play_command(DrawCanvas const& command)
 {
     auto const* surfaces = resources().canvas_surfaces;
-    if (!surfaces || command.dst_rect.is_empty())
+    if (!surfaces)
         return;
     auto* canvas_surface = surfaces->canvas_surface(command.canvas_id);
-    if (!canvas_surface || canvas_surface->size().is_empty())
+    if (!canvas_surface)
         return;
-
-    auto bitmap_or_error = Gfx::Bitmap::create(Gfx::BitmapFormat::BGRA8888, Gfx::AlphaType::Premultiplied, canvas_surface->size());
-    if (bitmap_or_error.is_error())
-        return;
-    auto bitmap = bitmap_or_error.release_value();
-    canvas_surface->read_into_bitmap(*bitmap);
-    emit_bitmap_image(*bitmap, command.dst_rect.to_type<float>(), {}, Gfx::CompositingAndBlendingOperator::Normal);
+    emit_painting_surface(*canvas_surface, canvas_surface->rect(), command.dst_rect.to_type<float>());
 }
 
 void DisplayListPlayerSVG::play_command(DrawVideoFrame const& command)
@@ -1516,15 +1476,7 @@ void DisplayListPlayerSVG::play_command(DrawRepeatedDecodedImageFrame const& com
         fill_rect.set_height(tile_rect.height());
     }
     fill_rect.intersect(clip);
-    if (fill_rect.is_empty())
-        return;
-
-    auto& out = current_output();
-    out.appendff("<rect x=\"{:.2f}\" y=\"{:.2f}\" width=\"{:.2f}\" height=\"{:.2f}\" fill=\"url(#{})\"",
-        fill_rect.x(), fill_rect.y(), fill_rect.width(), fill_rect.height(), pattern_id);
-    append_current_transform_attr(out);
-    append_blend_style_attr(out, command.compositing_and_blending_operator);
-    out.append("/>"sv);
+    emit_filled_rect_with_url(fill_rect, pattern_id, command.compositing_and_blending_operator);
 }
 
 void DisplayListPlayerSVG::play_command(DrawTiledDecodedImageFrame const& command)
@@ -1569,14 +1521,7 @@ void DisplayListPlayerSVG::play_command(DrawTiledDecodedImageFrame const& comman
         fill_rect.set_height(*command.tile_count_y * step_y);
     }
     fill_rect.intersect(clip);
-    if (fill_rect.is_empty())
-        return;
-
-    auto& out = current_output();
-    out.appendff("<rect x=\"{:.2f}\" y=\"{:.2f}\" width=\"{:.2f}\" height=\"{:.2f}\" fill=\"url(#{})\"",
-        fill_rect.x(), fill_rect.y(), fill_rect.width(), fill_rect.height(), pattern_id);
-    append_current_transform_attr(out);
-    out.append("/>"sv);
+    emit_filled_rect_with_url(fill_rect, pattern_id, Gfx::CompositingAndBlendingOperator::Normal);
 }
 
 void DisplayListPlayerSVG::play_command(DrawRepeatedTile const& command)
@@ -1606,15 +1551,7 @@ void DisplayListPlayerSVG::play_command(DrawRepeatedTile const& command)
         fill_rect.set_height(command.dst_rect.height());
     }
     fill_rect.intersect(clip);
-    if (fill_rect.is_empty())
-        return;
-
-    auto& out = current_output();
-    out.appendff("<rect x=\"{:.2f}\" y=\"{:.2f}\" width=\"{:.2f}\" height=\"{:.2f}\" fill=\"url(#{})\"",
-        fill_rect.x(), fill_rect.y(), fill_rect.width(), fill_rect.height(), pattern_id);
-    append_current_transform_attr(out);
-    append_blend_style_attr(out, command.compositing_and_blending_operator);
-    out.append("/>"sv);
+    emit_filled_rect_with_url(fill_rect, pattern_id, command.compositing_and_blending_operator);
 }
 
 bool DisplayListPlayerSVG::begin_tile_raster(RustFFI::TileRaster const& tile)
@@ -1670,21 +1607,10 @@ void DisplayListPlayerSVG::play_command(PaintLinearGradient const& command)
         id, start.x(), start.y(), end.x(), end.y(),
         command.color_stops.repeating ? "repeat"sv : "pad"sv,
         command.gradient_angle, rect_center.x(), rect_center.y());
-    for (size_t i = 0; i < colors.size(); ++i) {
-        float offset = i < positions.size() ? positions[i] : 0.0f;
-        m_defs.appendff("<stop offset=\"{:.4f}\" stop-color=\"{}\"", offset, format_hex_color(colors[i]));
-        if (colors[i].alpha() < 255)
-            m_defs.appendff(" stop-opacity=\"{:.4f}\"", colors[i].alpha() / 255.0f);
-        m_defs.append("/>"sv);
-    }
+    append_gradient_stops(m_defs, colors, positions);
     m_defs.append("</linearGradient>"sv);
 
-    auto& out = current_output();
-    out.appendff("<rect x=\"{:.2f}\" y=\"{:.2f}\" width=\"{:.2f}\" height=\"{:.2f}\" fill=\"url(#{})\"",
-        rect.x(), rect.y(), rect.width(), rect.height(), id);
-    append_current_transform_attr(out);
-    append_blend_style_attr(out, command.compositing_and_blending_operator);
-    out.append("/>"sv);
+    emit_filled_rect_with_url(rect, id, command.compositing_and_blending_operator);
 }
 
 void DisplayListPlayerSVG::play_command(PaintRadialGradient const& command)
@@ -1709,21 +1635,10 @@ void DisplayListPlayerSVG::play_command(PaintRadialGradient const& command)
         m_defs.appendff(" gradientTransform=\"translate({:.2f} {:.2f}) scale({:.4f} 1) translate({:.2f} {:.2f})\"",
             center.x(), center.y(), sx, -center.x(), -center.y());
     m_defs.append('>');
-    for (size_t i = 0; i < colors.size(); ++i) {
-        float offset = i < positions.size() ? positions[i] : 0.0f;
-        m_defs.appendff("<stop offset=\"{:.4f}\" stop-color=\"{}\"", offset, format_hex_color(colors[i]));
-        if (colors[i].alpha() < 255)
-            m_defs.appendff(" stop-opacity=\"{:.4f}\"", colors[i].alpha() / 255.0f);
-        m_defs.append("/>"sv);
-    }
+    append_gradient_stops(m_defs, colors, positions);
     m_defs.append("</radialGradient>"sv);
 
-    auto& out = current_output();
-    out.appendff("<rect x=\"{:.2f}\" y=\"{:.2f}\" width=\"{:.2f}\" height=\"{:.2f}\" fill=\"url(#{})\"",
-        rect.x(), rect.y(), rect.width(), rect.height(), id);
-    append_current_transform_attr(out);
-    append_blend_style_attr(out, command.compositing_and_blending_operator);
-    out.append("/>"sv);
+    emit_filled_rect_with_url(rect, id, command.compositing_and_blending_operator);
 }
 
 void DisplayListPlayerSVG::play_command(PaintConicGradient const& command)
@@ -1776,11 +1691,7 @@ void DisplayListPlayerSVG::play_command(PaintOuterBoxShadow const& command)
         return;
 
     auto mask_id = define_difference_mask_rect(command.device_content_rect.to_type<float>(), command.content_corner_radii, current_state().ctm);
-    Optional<String> filter_id;
-    if (command.blur_radius > 0) {
-        float sigma = command.blur_radius * 0.5f;
-        filter_id = define_blur_filter(sigma, sigma);
-    }
+    auto filter_id = define_blur_filter_for_radius(command.blur_radius);
 
     StringBuilder path;
     append_rounded_rect_path(path, command.shadow_rect.to_type<float>(), command.shadow_corner_radii);
@@ -1800,11 +1711,7 @@ void DisplayListPlayerSVG::play_command(PaintInnerBoxShadow const& command)
         return;
 
     auto clip_id = define_clip_path_rect(command.device_content_rect.to_type<float>(), command.content_corner_radii, current_state().ctm);
-    Optional<String> filter_id;
-    if (command.blur_radius > 0) {
-        float sigma = command.blur_radius * 0.5f;
-        filter_id = define_blur_filter(sigma, sigma);
-    }
+    auto filter_id = define_blur_filter_for_radius(command.blur_radius);
 
     StringBuilder ring_path;
     append_rounded_rect_path(ring_path, command.outer_shadow_rect.to_type<float>(), command.content_corner_radii);
@@ -1828,11 +1735,7 @@ void DisplayListPlayerSVG::play_command(PaintPathBoxShadow const& command)
     if (shape_d.is_empty())
         return;
 
-    Optional<String> filter_id;
-    if (command.blur_radius > 0) {
-        float sigma = command.blur_radius * 0.5f;
-        filter_id = define_blur_filter(sigma, sigma);
-    }
+    auto filter_id = define_blur_filter_for_radius(command.blur_radius);
 
     auto& out = current_output();
     if (command.inner) {
@@ -1882,11 +1785,7 @@ void DisplayListPlayerSVG::play_command(PaintTextShadow const& command)
         if (layer.color.alpha() == 0)
             continue;
 
-        Optional<String> filter_id;
-        if (layer.blur_radius > 0) {
-            float sigma = layer.blur_radius * 0.5f;
-            filter_id = define_blur_filter(sigma, sigma);
-        }
+        auto filter_id = define_blur_filter_for_radius(layer.blur_radius);
 
         auto glyph_rect = command.rect.translated(layer.rounded_offset);
         auto glyph_translation = command.translation + layer.offset;
@@ -1897,7 +1796,7 @@ void DisplayListPlayerSVG::play_command(PaintTextShadow const& command)
         StringBuilder uses;
         bool has_any = false;
         for (auto const& glyph : glyphs) {
-            auto def_id = ensure_glyph_path_def(gfx_font, command.font_id, command.scale, glyph.glyph_id);
+            auto def_id = ensure_glyph_path_def(gfx_font, command.scale, glyph.glyph_id);
             if (!def_id.has_value())
                 continue;
             has_any = true;
@@ -1988,13 +1887,7 @@ Optional<String> DisplayListPlayerSVG::define_paint_style(DisplayListPaintStyle 
             m_defs.appendff(" gradientTransform=\"matrix({:.4f} {:.4f} {:.4f} {:.4f} {:.2f} {:.2f})\"",
                 matrix.a(), matrix.b(), matrix.c(), matrix.d(), matrix.e(), matrix.f());
         m_defs.append('>');
-        for (size_t i = 0; i < colors.size(); ++i) {
-            float offset = i < positions.size() ? positions[i] : 0.0f;
-            m_defs.appendff("<stop offset=\"{:.4f}\" stop-color=\"{}\"", offset, format_hex_color(colors[i]));
-            if (colors[i].alpha() < 255)
-                m_defs.appendff(" stop-opacity=\"{:.4f}\"", colors[i].alpha() / 255.0f);
-            m_defs.append("/>"sv);
-        }
+        append_gradient_stops(m_defs, colors, positions);
         m_defs.append("</linearGradient>"sv);
         return id;
     }
@@ -2019,13 +1912,7 @@ Optional<String> DisplayListPlayerSVG::define_paint_style(DisplayListPaintStyle 
             m_defs.appendff(" gradientTransform=\"matrix({:.4f} {:.4f} {:.4f} {:.4f} {:.2f} {:.2f})\"",
                 matrix.a(), matrix.b(), matrix.c(), matrix.d(), matrix.e(), matrix.f());
         m_defs.append('>');
-        for (size_t i = 0; i < colors.size(); ++i) {
-            float offset = i < positions.size() ? positions[i] : 0.0f;
-            m_defs.appendff("<stop offset=\"{:.4f}\" stop-color=\"{}\"", offset, format_hex_color(colors[i]));
-            if (colors[i].alpha() < 255)
-                m_defs.appendff(" stop-opacity=\"{:.4f}\"", colors[i].alpha() / 255.0f);
-            m_defs.append("/>"sv);
-        }
+        append_gradient_stops(m_defs, colors, positions);
         m_defs.append("</radialGradient>"sv);
         return id;
     }
@@ -2237,30 +2124,7 @@ void DisplayListPlayerSVG::end_isolated_group()
 {
     auto group = m_buffered_groups.take_last();
     VERIFY(group.kind == BufferedGroup::Kind::IsolatedGroup);
-
-    Optional<String> mask_id;
-    if (group.has_mask && !group.mask_buffer.is_empty()) {
-        mask_id = next_id("mk"sv);
-        auto b = m_capture_rect;
-        m_defs.appendff("<mask id=\"{}\" maskUnits=\"userSpaceOnUse\" x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" style=\"mask-type:{}\">{}</mask>",
-            *mask_id, b.x(), b.y(), b.width(), b.height(),
-            group.mask_kind == Gfx::MaskKind::Luminance ? "luminance"sv : "alpha"sv,
-            group.mask_buffer.string_view());
-    }
-
-    auto clip_id = define_clip_path_rect(group.clip_rect, {}, group.entry_ctm);
-    auto& out = current_output();
-    out.appendff("<g clip-path=\"url(#{})\"", clip_id);
-    if (group.opacity < 1.0f)
-        out.appendff(" opacity=\"{:.4f}\"", group.opacity);
-    if (group.filter_id.has_value())
-        out.appendff(" filter=\"url(#{})\"", *group.filter_id);
-    if (mask_id.has_value())
-        out.appendff(" mask=\"url(#{})\"", *mask_id);
-    append_blend_style_attr(out, group.blend_mode);
-    out.append('>');
-    out.append(group.content_buffer.string_view());
-    out.append("</g>"sv);
+    emit_buffered_group(move(group));
 }
 
 RustFFI::VectorImageReplay DisplayListPlayerSVG::begin_vector_image(RustFFI::VectorImagePlacement const& command, bool)
@@ -2394,29 +2258,7 @@ void DisplayListPlayerSVG::pop_mask()
     pop_state_and_close_groups();
     auto group = m_buffered_groups.take_last();
     VERIFY(group.kind == BufferedGroup::Kind::Mask);
-
-    auto clip_id = define_clip_path_rect(group.clip_rect, {}, group.entry_ctm);
-    Optional<String> mask_id;
-    if (group.has_mask && !group.mask_buffer.is_empty()) {
-        mask_id = next_id("mk"sv);
-        auto b = m_capture_rect;
-        m_defs.appendff("<mask id=\"{}\" maskUnits=\"userSpaceOnUse\" x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" style=\"mask-type:{}\">{}</mask>",
-            *mask_id, b.x(), b.y(), b.width(), b.height(),
-            group.mask_kind == Gfx::MaskKind::Luminance ? "luminance"sv : "alpha"sv,
-            group.mask_buffer.string_view());
-    }
-
-    auto& out = current_output();
-    out.appendff("<g clip-path=\"url(#{})\"", clip_id);
-    if (group.opacity < 1.0f)
-        out.appendff(" opacity=\"{:.4f}\"", group.opacity);
-    if (mask_id.has_value())
-        out.appendff(" mask=\"url(#{})\"", *mask_id);
-    append_blend_style_attr(out, group.blend_mode);
-    out.append('>');
-    out.append(group.content_buffer.string_view());
-    out.append("</g>"sv);
-
+    emit_buffered_group(move(group));
     pop_state_and_close_groups();
 }
 

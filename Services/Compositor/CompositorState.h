@@ -12,6 +12,7 @@
 #include <AK/Optional.h>
 #include <AK/OwnPtr.h>
 #include <AK/RefCounted.h>
+#include <AK/Variant.h>
 #include <Compositor/AnimatedImage.h>
 #include <Compositor/CanvasSurfaceRegistry.h>
 #include <Compositor/CompositorCore.h>
@@ -205,8 +206,6 @@ private:
     void end_painting();
     Compositing::RustFFI::FfiRasterPainter begin_svg_painting(Web::CompositorContextId);
     void end_svg_painting();
-    void begin_svg_nested_context(Gfx::FloatRect destination_rect, Gfx::FloatRect content_rect);
-    void end_svg_nested_context();
     bool create_store(Web::CompositorContextId, RustFFI::StoreKind, Gfx::IntSize, RustFFI::FfiNewStore&);
     void publish_stores(PresentationId, Web::CompositorContextId, bool added, ReadonlySpan<i32> bitmap_ids, ReadonlySpan<void*> images);
     void retire_published_stores(PresentationId, Web::CompositorContextId, ReadonlySpan<i32> bitmap_ids);
@@ -322,18 +321,20 @@ private:
         bool was_asked_to_catch_up { false };
         bool is_drawn { false };
     };
+    struct SVGTarget {
+        Gfx::IntRect capture_rect;
+        double device_pixel_ratio { 1.0 };
+    };
     // A screenshot that waits for the video sinks it draws to catch up to their clocks, ticking or not.
     struct PendingScreenshot {
         WebContentClientId requester;
         Web::CompositorContextId context_id;
         Compositing::ScreenshotRequestId request_id;
-        Gfx::ShareableBitmap target_bitmap;
-        bool is_svg { false };
-        Gfx::IntRect svg_capture_rect {};
-        double svg_device_pixel_ratio { 1.0 };
-        Vector<ScreenshotSink> sinks;
-        RefPtr<Core::Timer> deadline;
+        Variant<Gfx::ShareableBitmap, SVGTarget> target;
+        Vector<ScreenshotSink> sinks {};
+        RefPtr<Core::Timer> deadline {};
     };
+    void enqueue_pending_screenshot(PendingScreenshot);
     void catch_up_newly_drawn_screenshot_sinks(PendingScreenshot&);
     VideoSinkState* screenshot_sink_state(ScreenshotSink const&);
     bool screenshot_sinks_have_caught_up(PendingScreenshot const&);

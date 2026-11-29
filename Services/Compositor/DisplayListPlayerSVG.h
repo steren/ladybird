@@ -48,10 +48,6 @@ public:
     Compositing::RustFFI::FfiRasterPainter begin_painting(DrawnFonts const&, DrawnImageFrames const*, OwnedCanvasSurfaces const*, CurrentVideoFrame);
     void end_painting();
 
-    // Enters and leaves a nested child context mapped from `content_rect` into `destination_rect` under the current CTM.
-    void begin_nested_context(Gfx::FloatRect destination_rect, Gfx::FloatRect content_rect);
-    void end_nested_context();
-
     // Finalizes and returns the UTF-8 SVG document bytes.
     ErrorOr<ByteBuffer> finish_svg();
     ErrorOr<Core::AnonymousBuffer> finish_svg_buffer();
@@ -112,6 +108,20 @@ private:
         }
     };
 
+    struct ImageDefKey {
+        FlatPtr image_frames { 0 };
+        u64 frame_id { 0 };
+
+        bool operator==(ImageDefKey const&) const = default;
+    };
+
+    struct ImageDefKeyTraits : public Traits<ImageDefKey> {
+        static unsigned hash(ImageDefKey const& key)
+        {
+            return pair_int_hash(ptr_hash(key.image_frames), u64_hash(key.frame_id));
+        }
+    };
+
     struct ImageDef {
         String id;
         int width { 0 };
@@ -153,16 +163,20 @@ private:
 
     String define_clip_path_rect(Gfx::FloatRect const&, Gfx::CornerRadii const&, Gfx::FloatMatrix4x4 const&);
     String define_clip_path_data(StringView path_d, Gfx::WindingRule, Gfx::FloatMatrix4x4 const&);
+    String define_difference_mask(Function<void(StringBuilder&)> const& emit_cutout);
     String define_difference_mask_rect(Gfx::FloatRect const&, Gfx::CornerRadii const&, Gfx::FloatMatrix4x4 const&);
     String define_difference_mask_path(StringView path_d, Gfx::WindingRule, Gfx::FloatMatrix4x4 const&);
-    String define_blur_filter(float sigma_x, float sigma_y);
+    Optional<String> define_blur_filter_for_radius(float blur_radius);
     Optional<String> define_filter_from_bytes(ReadonlyBytes filter_bytes);
     Optional<String> define_paint_style(Compositing::DisplayListPaintStyle const&, Gfx::FloatRect const& bounding_rect);
     Optional<ImageDef> ensure_image_def(Compositing::ImageFrameResourceId);
     Optional<String> encode_bitmap_data_uri(Gfx::Bitmap const&);
-    Optional<String> ensure_glyph_path_def(Gfx::Font const&, Compositing::FontResourceId, float scale, u32 glyph_id);
+    Optional<String> ensure_glyph_path_def(Gfx::Font const&, float scale, u32 glyph_id);
     void emit_rasterized_glyph_run(Gfx::Font const&, float scale, ReadonlySpan<Compositing::DisplayListGlyph>, Gfx::IntRect const& rect, Gfx::FloatPoint translation, Gfx::GlyphRunOrientation, Color, float stroke_width);
     void emit_bitmap_image(Gfx::Bitmap const&, Gfx::FloatRect const& dst_rect, Optional<Gfx::FloatRect> const& src_rect, Gfx::CompositingAndBlendingOperator);
+    void emit_painting_surface(Gfx::PaintingSurface const&, Gfx::IntRect const& src_rect, Gfx::FloatRect const& dst_rect);
+    void emit_filled_rect_with_url(Gfx::FloatRect const&, StringView url_id, Gfx::CompositingAndBlendingOperator);
+    void emit_buffered_group(BufferedGroup&&);
 
     void push_state_copy();
     void pop_state_and_close_groups();
@@ -220,7 +234,7 @@ private:
     Optional<CapturedTileSVG> m_tile_svg_for_next_command;
 
     HashMap<GlyphDefKey, Optional<String>, GlyphDefKeyTraits> m_glyph_defs;
-    HashMap<u64, ImageDef> m_image_defs;
+    HashMap<ImageDefKey, ImageDef, ImageDefKeyTraits> m_image_defs;
 
     ReadonlyBytes m_current_command_payload;
 };

@@ -1816,14 +1816,11 @@ void WebContentView::start_screenshot()
         overlay.on_full_page_requested = [this] {
             take_and_save_screenshot(ScreenshotType::Full);
         };
-        overlay.on_svg_area_selected = [this](QRect area) {
-            take_and_save_svg_screenshot(ScreenshotType::Visible, Gfx::IntRect { area.x(), area.y(), area.width(), area.height() });
-        };
-        overlay.on_svg_visible_page_requested = [this] {
-            take_and_save_svg_screenshot(ScreenshotType::Visible);
-        };
-        overlay.on_svg_full_page_requested = [this] {
-            take_and_save_svg_screenshot(ScreenshotType::Full);
+        overlay.on_svg_requested = [this](bool full_page, Optional<QRect> area) {
+            Optional<Gfx::IntRect> region;
+            if (area.has_value())
+                region = Gfx::IntRect { area->x(), area->y(), area->width(), area->height() };
+            take_and_save_svg_screenshot(full_page ? ScreenshotType::Full : ScreenshotType::Visible, region);
         };
     });
 }

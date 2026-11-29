@@ -26,10 +26,10 @@ use crate::window_server::{FrameSublayer, PlannedSublayer, WindowServer, sublaye
 use damage::{FrameDamage, PaintedFrame, StoreDamage};
 use layer_overlay::LayerOverlaySwitch;
 use layers::ContextLayers;
-use libcompositing_rust::display_list::commands::CompositorContextId;
+use libcompositing_rust::display_list::commands::{ClipMode, CompositorContextId, ReplayClip};
 use libcompositing_rust::display_list::layers::SpaceToFrame;
 use libcompositing_rust::display_list::replay::{
-    CompositedContexts, CompositingInsideEffects, NoCompositedContexts, ReplayFrame, ReplaySelection,
+    CompositedContexts, CompositingInsideEffects, NoCompositedContexts, ReplayFrame, ReplayPainter, ReplaySelection,
     ResolvedCompositedContext, composite_inside_effects, replay_display_list,
 };
 use libcompositing_rust::host::FfiRasterPainter;
@@ -37,7 +37,8 @@ use libcompositing_rust::ipc_types::Compositing_CompositorLayersDescription as C
 use libcompositing_rust::scrolling::DisplayList;
 use libcompositing_rust::time::{Duration, MonotonicTime};
 use libgfx_rust::{
-    AffineTransform, Color, FloatMatrix4x4, FloatPoint, FloatRect, FloatSize, IntRect, IntSize, enclosing_int_rect,
+    AffineTransform, Color, CornerRadii, FloatMatrix4x4, FloatPoint, FloatRect, FloatSize, IntRect, IntSize,
+    enclosing_int_rect,
 };
 use pacing::PacedTickRequest;
 use std::rc::Rc;
@@ -1112,6 +1113,7 @@ impl ContextPresenting {
         env: &PresentingEnvironment<'_>,
         display_list: &Rc<DisplayList>,
         frame_inputs: &FrameInputs,
+        nested_placement: Option<(FloatRect, FloatRect)>,
     ) {
         assert_eq!(
             display_list.compatible_visual_context_tree_structural_epoch(),
@@ -1119,6 +1121,27 @@ impl ContextPresenting {
         );
         let scroll_offsets = frame_inputs.presented_scroll_state_snapshot.device_offsets();
         env.raster.paint_svg(env.context_id, |painter| {
+            let mut pushed_transform = false;
+            if let Some((destination_rect, content_rect)) = nested_placement {
+                painter.push_clip(&ReplayClip {
+                    rect: destination_rect,
+                    corner_radii: CornerRadii::default(),
+                    mode: ClipMode::Intersect,
+                });
+                if !content_rect.is_empty() && !destination_rect.is_empty() {
+                    let sx = destination_rect.width / content_rect.width;
+                    let sy = destination_rect.height / content_rect.height;
+                    painter.push_transform(&AffineTransform::new(
+                        sx,
+                        0.0,
+                        0.0,
+                        sy,
+                        destination_rect.x - content_rect.x * sx,
+                        destination_rect.y - content_rect.y * sy,
+                    ));
+                    pushed_transform = true;
+                }
+            }
             let replay_frame = ReplayFrame {
                 scroll_offsets,
                 scrollbars: &frame_inputs.scrollbars,
@@ -1135,6 +1158,12 @@ impl ContextPresenting {
                 ReplaySelection::default(),
                 painter,
             );
+            if pushed_transform {
+                painter.pop();
+            }
+            if nested_placement.is_some() {
+                painter.pop();
+            }
         });
     }
 

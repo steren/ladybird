@@ -26,7 +26,7 @@ use libcompositing_rust::host::FfiRasterPainter;
 use libcompositing_rust::ipc_types::{Core_AnonymousBuffer, Gfx_AlphaType, Web_Bindings_PredefinedColorSpace};
 use libcompositing_rust::time::MonotonicTime;
 use libcompositing_rust::webgl::ImageSource;
-use libgfx_rust::{Color, FloatRect, IntRect, IntSize};
+use libgfx_rust::{Color, IntRect, IntSize};
 use std::collections::HashMap;
 use std::ffi::{CStr, c_char, c_void};
 use std::ptr::NonNull;
@@ -236,9 +236,6 @@ pub struct FfiRasterHost {
     /// Binds the active SVG screenshot painter to `context_id`'s resources until `end_svg_painting`. Paintings nest.
     pub begin_svg_painting: unsafe extern "C" fn(*mut c_void, u64, *mut FfiRasterPainter),
     pub end_svg_painting: unsafe extern "C" fn(*mut c_void),
-    /// Enters and leaves a nested child context mapped from `content_rect` into `destination_rect` in the active SVG painter.
-    pub begin_svg_nested_context: unsafe extern "C" fn(*mut c_void, FloatRect, FloatRect),
-    pub end_svg_nested_context: unsafe extern "C" fn(*mut c_void),
 
     /// Makes a store of the context, writing what it made. Answers false where none could be made.
     /// Arguments: the context, the kind and size of the store, and where the store is written.
@@ -601,16 +598,6 @@ impl RasterHost {
         paint(&mut painter);
         // SAFETY: The host outlives this, and the SVG painting began above.
         unsafe { (self.0.end_svg_painting)(self.host()) };
-    }
-
-    pub fn begin_svg_nested_context(&self, destination_rect: FloatRect, content_rect: FloatRect) {
-        // SAFETY: The host outlives this and an SVG capture is active.
-        unsafe { (self.0.begin_svg_nested_context)(self.host(), destination_rect, content_rect) };
-    }
-
-    pub fn end_svg_nested_context(&self) {
-        // SAFETY: The host outlives this and a nested SVG context began above.
-        unsafe { (self.0.end_svg_nested_context)(self.host()) };
     }
 
     pub fn create_store(&self, context_id: CompositorContextId, kind: StoreKind, size: IntSize) -> Option<NewStore> {

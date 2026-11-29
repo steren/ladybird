@@ -55,9 +55,7 @@ public:
     Function<void()> on_close;
     Function<void(QImage)> on_finished;
     Function<void()> on_full_page_requested;
-    Function<void(QRect)> on_svg_area_selected;
-    Function<void()> on_svg_visible_page_requested;
-    Function<void()> on_svg_full_page_requested;
+    Function<void(bool full_page, Optional<QRect> region)> on_svg_requested;
     // The frame can arrive later, when the process that holds it sends it.
     Function<void(Function<void(QImage)>)> on_request_page_frame;
     Function<void()> on_page_visibility_change;
