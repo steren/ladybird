@@ -1097,12 +1097,6 @@ void HubConnection::view_request_screenshot(u64 view_id)
         view->on_request_screenshot();
 }
 
-void HubConnection::view_request_svg_screenshot(u64 view_id)
-{
-    if (auto* view = RemoteView::find(view_id); view && view->on_request_svg_screenshot)
-        view->on_request_svg_screenshot();
-}
-
 void HubConnection::view_accessibility_tree_received(u64 view_id, u64 sequence, WebView::EncodedAccessibilityTree tree)
 {
     if (auto* view = RemoteView::find(view_id); view && view->on_accessibility_tree_received)

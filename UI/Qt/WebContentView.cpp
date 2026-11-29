@@ -360,10 +360,6 @@ WebContentView::WebContentView(QWidget* window, Optional<u64> hub_view_id, WebCo
         start_screenshot();
     };
 
-    on_request_svg_screenshot = [this] {
-        start_svg_screenshot();
-    };
-
 #ifdef AK_OS_MACOS
     on_request_dictionary_lookup = [this](auto const& lookup, auto position) {
         show_appkit_dictionary_lookup(*this, lookup, position);
@@ -1820,30 +1816,13 @@ void WebContentView::start_screenshot()
         overlay.on_full_page_requested = [this] {
             take_and_save_screenshot(ScreenshotType::Full);
         };
-    });
-}
-
-void WebContentView::start_svg_screenshot()
-{
-    if (m_screenshot_selection_overlay)
-        return;
-
-    take_visible_snapshot([this](QImage frame) {
-        if (m_screenshot_selection_overlay)
-            return;
-        if (frame.isNull()) {
-            take_and_save_svg_screenshot(ScreenshotType::Visible);
-            return;
-        }
-
-        auto& overlay = select_screenshot(frame, ScreenshotSelectionOverlay::Purpose::SaveSVGScreenshot);
-        overlay.on_area_selected = [this](QRect area) {
+        overlay.on_svg_area_selected = [this](QRect area) {
             take_and_save_svg_screenshot(ScreenshotType::Visible, Gfx::IntRect { area.x(), area.y(), area.width(), area.height() });
         };
-        overlay.on_visible_page_requested = [this] {
+        overlay.on_svg_visible_page_requested = [this] {
             take_and_save_svg_screenshot(ScreenshotType::Visible);
         };
-        overlay.on_full_page_requested = [this] {
+        overlay.on_svg_full_page_requested = [this] {
             take_and_save_svg_screenshot(ScreenshotType::Full);
         };
     });

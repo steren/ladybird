@@ -11,6 +11,7 @@
 #include <UI/Qt/ScreenshotSelectionOverlay.h>
 
 #include <QApplication>
+#include <QButtonGroup>
 #include <QEvent>
 #include <QFontMetricsF>
 #include <QFrame>
@@ -85,13 +86,44 @@ ScreenshotSelectionOverlay::ScreenshotSelectionOverlay(QImage frame, QWidget* pa
     text_layout->setSpacing(INSTRUCTIONS_BUTTON_SPACING);
     auto text = purpose == Purpose::ReportIssue
         ? tr("Drag to select the part of the page that shows the problem.")
-        : (purpose == Purpose::SaveSVGScreenshot
-                ? tr("Drag to select the part of the page to save as SVG.")
-                : tr("Drag to select the part of the page to save."));
+        : tr("Drag to select the part of the page to save.");
     text_layout->addWidget(new InstructionsLabel(text, instructions), 1);
     layout->addLayout(text_layout);
     auto* button_layout = new QHBoxLayout;
     button_layout->setSpacing(INSTRUCTIONS_BUTTON_SPACING);
+    if (purpose == Purpose::SaveScreenshot) {
+        auto* format_toggle = new QFrame(instructions);
+        format_toggle->setObjectName("ScreenshotSelectionFormatToggle");
+        format_toggle->setAttribute(Qt::WA_StyledBackground);
+        format_toggle->setCursor(Qt::ArrowCursor);
+        auto* toggle_layout = new QHBoxLayout(format_toggle);
+        toggle_layout->setContentsMargins(2, 2, 2, 2);
+        toggle_layout->setSpacing(2);
+
+        auto* format_group = new QButtonGroup(format_toggle);
+        format_group->setExclusive(true);
+
+        auto add_format_button = [&](QString const& label, char const* object_name, Format format) {
+            auto* button = new QPushButton(label, format_toggle);
+            button->setObjectName(object_name);
+            button->setCheckable(true);
+            button->setChecked(format == Format::PNG);
+            button->setFocusPolicy(Qt::TabFocus);
+            button->setCursor(Qt::ArrowCursor);
+            button->setAttribute(Qt::WA_LayoutUsesWidgetRect);
+            format_group->addButton(button);
+            QObject::connect(button, &QPushButton::clicked, this, [this, format] {
+                m_format = format;
+            });
+            toggle_layout->addWidget(button);
+            m_buttons.append(button);
+            return button;
+        };
+
+        add_format_button(tr("PNG"), "ScreenshotSelectionFormatPNGButton", Format::PNG);
+        add_format_button(tr("SVG"), "ScreenshotSelectionFormatSVGButton", Format::SVG);
+        button_layout->addWidget(format_toggle, 0, Qt::AlignVCenter);
+    }
     button_layout->addStretch();
     layout->addLayout(button_layout);
 
@@ -164,9 +196,9 @@ void ScreenshotSelectionOverlay::select(QRect area)
         qRound(area.height() * scale_y),
     };
     auto selected_frame_area = frame_area.intersected(m_frame.rect());
-    if (on_area_selected) {
+    if (m_format == Format::SVG && on_svg_area_selected) {
         dismiss();
-        on_area_selected(selected_frame_area);
+        on_svg_area_selected(selected_frame_area);
         return;
     }
     finish(m_frame.copy(selected_frame_area));
@@ -174,9 +206,9 @@ void ScreenshotSelectionOverlay::select(QRect area)
 
 void ScreenshotSelectionOverlay::use_whole_frame()
 {
-    if (on_visible_page_requested) {
+    if (m_format == Format::SVG && on_svg_visible_page_requested) {
         dismiss();
-        on_visible_page_requested();
+        on_svg_visible_page_requested();
         return;
     }
     finish(m_frame);
@@ -184,7 +216,12 @@ void ScreenshotSelectionOverlay::use_whole_frame()
 
 void ScreenshotSelectionOverlay::use_full_page()
 {
+    auto format = m_format;
     dismiss();
+    if (format == Format::SVG && on_svg_full_page_requested) {
+        on_svg_full_page_requested();
+        return;
+    }
     if (on_full_page_requested)
         on_full_page_requested();
 }

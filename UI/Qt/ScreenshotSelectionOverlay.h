@@ -31,10 +31,16 @@ public:
     enum class Purpose {
         ReportIssue,
         SaveScreenshot,
-        SaveSVGScreenshot,
+    };
+
+    enum class Format {
+        PNG,
+        SVG,
     };
 
     ScreenshotSelectionOverlay(QImage frame, QWidget* parent, Purpose = Purpose::ReportIssue);
+
+    Format format() const { return m_format; }
 
     void select(QRect);
     void use_whole_frame();
@@ -48,9 +54,10 @@ public:
 
     Function<void()> on_close;
     Function<void(QImage)> on_finished;
-    Function<void(QRect)> on_area_selected;
-    Function<void()> on_visible_page_requested;
     Function<void()> on_full_page_requested;
+    Function<void(QRect)> on_svg_area_selected;
+    Function<void()> on_svg_visible_page_requested;
+    Function<void()> on_svg_full_page_requested;
     // The frame can arrive later, when the process that holds it sends it.
     Function<void(Function<void(QImage)>)> on_request_page_frame;
     Function<void()> on_page_visibility_change;
@@ -89,6 +96,7 @@ private:
     Optional<QPoint> m_instructions_grab_offset;
     Vector<QPushButton*> m_buttons;
     QPushButton* m_close_button { nullptr };
+    Format m_format { Format::PNG };
 };
 
 }

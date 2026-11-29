@@ -215,3 +215,83 @@ TEST_CASE(the_instructions_offer_the_same_choices)
     EXPECT(!result.image.has_value());
     EXPECT(result.closed);
 }
+
+TEST_CASE(save_screenshot_format_toggle_defaults_to_png_and_switches_to_svg)
+{
+    QWidget view;
+    view.resize(400, 300);
+
+    // ReportIssue does not show a format toggle.
+    {
+        ScreenshotSelectionOverlay overlay { create_frame(), &view, ScreenshotSelectionOverlay::Purpose::ReportIssue };
+        EXPECT_EQ(overlay.findChild<QPushButton*>("ScreenshotSelectionFormatPNGButton"), nullptr);
+        EXPECT_EQ(overlay.findChild<QPushButton*>("ScreenshotSelectionFormatSVGButton"), nullptr);
+    }
+
+    // SaveScreenshot defaults to PNG.
+    {
+        ScreenshotSelectionOverlay overlay { create_frame(), &view, ScreenshotSelectionOverlay::Purpose::SaveScreenshot };
+        auto* png_button = overlay.findChild<QPushButton*>("ScreenshotSelectionFormatPNGButton");
+        auto* svg_button = overlay.findChild<QPushButton*>("ScreenshotSelectionFormatSVGButton");
+        EXPECT(png_button != nullptr);
+        EXPECT(svg_button != nullptr);
+        EXPECT(png_button->isChecked());
+        EXPECT(!svg_button->isChecked());
+        EXPECT_EQ(overlay.format(), ScreenshotSelectionOverlay::Format::PNG);
+
+        bool png_full_page = false;
+        bool svg_full_page = false;
+        overlay.on_full_page_requested = [&] { png_full_page = true; };
+        overlay.on_svg_full_page_requested = [&] { svg_full_page = true; };
+        overlay.findChild<QPushButton*>("ScreenshotSelectionFullPageButton")->click();
+        EXPECT(png_full_page);
+        EXPECT(!svg_full_page);
+    }
+
+    // Toggling to SVG routes area selection, visible page, and full page to the SVG callbacks.
+    {
+        ScreenshotSelectionOverlay overlay { create_frame(), &view, ScreenshotSelectionOverlay::Purpose::SaveScreenshot };
+        view.show();
+        auto* png_button = overlay.findChild<QPushButton*>("ScreenshotSelectionFormatPNGButton");
+        auto* svg_button = overlay.findChild<QPushButton*>("ScreenshotSelectionFormatSVGButton");
+        svg_button->click();
+        EXPECT(!png_button->isChecked());
+        EXPECT(svg_button->isChecked());
+        EXPECT_EQ(overlay.format(), ScreenshotSelectionOverlay::Format::SVG);
+
+        Optional<QImage> png_image;
+        Optional<QRect> svg_area;
+        overlay.on_finished = [&](QImage image) { png_image = image; };
+        overlay.on_svg_area_selected = [&](QRect area) { svg_area = area; };
+        overlay.select(QRect(40, 30, 100, 60));
+        EXPECT(!png_image.has_value());
+        EXPECT(svg_area.has_value());
+        EXPECT_EQ(*svg_area, QRect(40, 20, 100, 40));
+    }
+
+    {
+        ScreenshotSelectionOverlay overlay { create_frame(), &view, ScreenshotSelectionOverlay::Purpose::SaveScreenshot };
+        overlay.findChild<QPushButton*>("ScreenshotSelectionFormatSVGButton")->click();
+
+        Optional<QImage> png_image;
+        bool svg_visible = false;
+        overlay.on_finished = [&](QImage image) { png_image = image; };
+        overlay.on_svg_visible_page_requested = [&] { svg_visible = true; };
+        overlay.findChild<QPushButton*>("ScreenshotSelectionWholeFrameButton")->click();
+        EXPECT(!png_image.has_value());
+        EXPECT(svg_visible);
+    }
+
+    {
+        ScreenshotSelectionOverlay overlay { create_frame(), &view, ScreenshotSelectionOverlay::Purpose::SaveScreenshot };
+        overlay.findChild<QPushButton*>("ScreenshotSelectionFormatSVGButton")->click();
+
+        bool png_full_page = false;
+        bool svg_full_page = false;
+        overlay.on_full_page_requested = [&] { png_full_page = true; };
+        overlay.on_svg_full_page_requested = [&] { svg_full_page = true; };
+        overlay.findChild<QPushButton*>("ScreenshotSelectionFullPageButton")->click();
+        EXPECT(!png_full_page);
+        EXPECT(svg_full_page);
+    }
+}

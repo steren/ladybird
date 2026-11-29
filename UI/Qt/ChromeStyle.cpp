@@ -1789,6 +1789,38 @@ QFrame#ScreenshotSelectionInstructions QPushButton:focus {{
     padding: 0 10px;
 }}
 
+QFrame#ScreenshotSelectionInstructions QFrame#ScreenshotSelectionFormatToggle {{
+    background: {3};
+    border: 0;
+    border-radius: 7px;
+}}
+
+QFrame#ScreenshotSelectionInstructions QFrame#ScreenshotSelectionFormatToggle QPushButton {{
+    color: {6};
+    background: transparent;
+    border: 0;
+    border-radius: 5px;
+    min-height: 24px;
+    max-height: 24px;
+    padding: 0 10px;
+    font-size: 12px;
+    font-weight: 600;
+}}
+
+QFrame#ScreenshotSelectionInstructions QFrame#ScreenshotSelectionFormatToggle QPushButton:hover {{
+    background: {4};
+}}
+
+QFrame#ScreenshotSelectionInstructions QFrame#ScreenshotSelectionFormatToggle QPushButton:checked {{
+    color: #ffffff;
+    background: {7};
+}}
+
+QFrame#ScreenshotSelectionInstructions QFrame#ScreenshotSelectionFormatToggle QPushButton:focus {{
+    border: 2px solid {5};
+    padding: 0 8px;
+}}
+
 QFrame#ScreenshotSelectionInstructions QPushButton#ScreenshotSelectionCancelButton {{
     background: transparent;
     border: 2px solid transparent;
@@ -1804,7 +1836,7 @@ QFrame#ScreenshotSelectionInstructions QPushButton#ScreenshotSelectionCancelButt
 }}
 )",
         style_sheet_color(panel.text), style_sheet_color(panel.surface), style_sheet_color(over(panel.edge, panel.surface)), style_sheet_color(panel.control),
-        style_sheet_color(panel.pressed), style_sheet_color(Theme::focus_ring()));
+        style_sheet_color(panel.pressed), style_sheet_color(Theme::focus_ring()), style_sheet_color(panel.body), style_sheet_color(Theme::accent_fill()));
 }
 
 // The viewer darkens the whole tab whatever the theme, so its controls are light on dark like a photo viewer's.

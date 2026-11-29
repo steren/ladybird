@@ -395,7 +395,6 @@ public:
     decltype(Hub::View::on_request_accept_dialog) on_request_accept_dialog;
     decltype(Hub::View::on_request_website_issue_report) on_request_website_issue_report;
     decltype(Hub::View::on_request_screenshot) on_request_screenshot;
-    decltype(Hub::View::on_request_svg_screenshot) on_request_svg_screenshot;
     decltype(Hub::View::on_request_dismiss_dialog) on_request_dismiss_dialog;
     decltype(Hub::View::on_accessibility_tree_received) on_accessibility_tree_received;
     decltype(Hub::View::on_accessibility_tree_changed) on_accessibility_tree_changed;
